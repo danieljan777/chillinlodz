@@ -241,8 +241,13 @@ ok "Remote git pull zakończony"
 
 step "5/6  Remote: npm install (warunkowy) + npm run build"
 
+# UWAGA: `set -eo pipefail` BEZ `-u` (nounset).
+# CloudLinux Node Selector `activate` script (linia 78) odwołuje się do
+# CL_VIRTUAL_ENV przed jej zdefiniowaniem — `set -u` by wybuchło z błędem
+# "CL_VIRTUAL_ENV: unbound variable". To znany problem na vh.pl.
+# Patrz pamięć: feedback_vhpl_node_selector_activate.md
 ssh "${VH_SSH}" bash <<EOF
-set -euo pipefail
+set -eo pipefail
 source ${VH_NODE_ACTIVATE}
 cd ${VH_APP_PATH}
 unset NODE_ENV
