@@ -1,4 +1,6 @@
-# dependencies
+# ============================================================================
+# Dependencies
+# ============================================================================
 /node_modules
 /.pnp
 .pnp.*
@@ -8,30 +10,88 @@
 !.yarn/releases
 !.yarn/versions
 
-# next.js
+# ============================================================================
+# Next.js build output
+# ============================================================================
 /.next/
 /out/
 
-# production
+# Production
 /build
 
-# misc
+# ============================================================================
+# Misc system / OS
+# ============================================================================
 .DS_Store
 *.pem
 
-# debug
+# ============================================================================
+# Debug logs
+# ============================================================================
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files
+# ============================================================================
+# Env files (sekrety — Stripe LIVE keys, Hostify API, GA tracking ID)
+# ============================================================================
 .env
 .env*.local
 
-# vercel
+# ============================================================================
+# Vercel
+# ============================================================================
 .vercel
 
-# typescript
+# ============================================================================
+# TypeScript
+# ============================================================================
 *.tsbuildinfo
 next-env.d.ts
+
+# ============================================================================
+# DODANE 2026-05-26 — cleanup pre git-deploy
+# (Migracja deploy.sh z rsync na git pull-based)
+# ============================================================================
+
+# Backups: zip-archived deploy snapshots i fixy
+# (lokalne archiwa z prac 2026-04/05 — niepotrzebne w repo, zaśmiecają historię)
+*.zip
+
+# vh.pl Passenger config — auto-generowany przez CloudLinux Node Selector,
+# specyficzny dla serwera (paths /home/vh15563/nodevenv/...). NIE w repo.
+# Patrz: feedback_vhpl_rsync_htaccess.md w pamięci długoterminowej.
+.htaccess
+
+# Local SQLite databases
+# Produkcyjne bazy żyją w /home/USER/data/ na vh.pl (DB_PATH w .env.local).
+# Lokalne data/ to dev-only — nie commitować (mogą zawierać dane testowych klientów).
+data/
+/data/
+
+# Passenger trigger files (vh.pl server-only)
+tmp/
+/tmp/
+
+# IDE / agent local configs
+.claude/
+.antigravitycli/
+.vscode/
+
+# Internal docs (Daniel's local notes — commit ręcznie jeśli potrzebne)
+docs/
+
+# Local-only assets / drafty / archiwa
+_deploys/
+_legacy-wordpress/
+_uploads/
+loga/
+etap4-webhook/
+ChillInLodz_LA_page1.png
+stderr.log
+zip-readme.txt
+
+# Cockpit ma osobne repo od 2026-05-17 (Sub-faza 47A.7).
+# Lokalny folder chillinlodz.pl/cockpit/ to legacy, NIE w repo.
+/cockpit/
