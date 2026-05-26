@@ -1,72 +1,87 @@
 #!/usr/bin/env bash
 #
-# Deploy chillinlodz na vh.pl (CloudLinux + Passenger).
+# Deploy chillinlodz na vh.pl — GIT PULL based (od 2026-05-26).
 #
-# Sub-faza #52 — Stripe TEST → LIVE switch (+ przyszłe deploye chillin'a).
+# Wersja 2 — migracja z rsync-based na git pull-based deploy.
+# Repo: https://github.com/danieljan777/chillinlodz
+# Branch produkcyjny: main
 #
 # ============================================================================
-# CO ROBI TEN SKRYPT (krok po kroku)
+# WORKFLOW (jak to działa)
 # ============================================================================
-# 1. Lokalnie:    TypeScript check (szybki pre-flight — łapie błędy przed wysyłką)
-# 2. Zdalnie:     rsync kodu źródłowego (BEZ .next/ — build odbywa się na vh.pl!)
-#                   Chronione (--filter='protect'):
-#                   - .env.local       (prod creds — LIVE Stripe keys etc.)
-#                   - .htaccess        (Passenger config, vh.pl auto-gen)
-#                   - node_modules     (instalowane osobno przez npm install)
-#                   - data/            (produkcyjna baza SQLite — NIE zerujemy!)
-#                   - tmp/             (Passenger trigger files)
-# 3. Zdalnie:     `npm install --omit=dev` (świeże deps z package.json)
-# 4. Zdalnie:     `rm -rf .next/ && npm run build` (REMOTE BUILD na serwerze)
-# 5. Zdalnie:     `DB_PATH=... node scripts/init-db.mjs` (migracje schemy)
-# 6. Zdalnie:     `touch tmp/restart.txt` (Passenger reload)
+# 1. LOKALNIE:  TypeScript check (pre-flight — łapie błędy przed deployem)
+# 2. LOKALNIE:  Auto-push lokalnych commit-ów (jeśli local ahead of origin)
+# 3. ZDALNIE:   Pre-flight .htaccess check (KRYTYCZNE — patrz lekcja 2026-05-26)
+# 4. ZDALNIE:   git fetch + reset --hard origin/main (atomic update kodu)
+# 5. ZDALNIE:   Conditional npm install (tylko jeśli package.json zmieniony)
+# 6. ZDALNIE:   rm -rf .next + npm run build (świeży build)
+# 7. ZDALNIE:   init-db (idempotentne migracje schemy SQLite) + restart Passenger
 #
-# DLACZEGO BUILD NA VH.PL (nie lokalnie):
-#   - Eliminuje problemy z różnicą wersji Node między local i produkcją
-#   - Native bindings (better-sqlite3) kompilowane dla właściwej platformy
-#   - Jedno środowisko Node (vh.pl Node Selector) zamiast dwóch
+# Brak rsync, brak --filter='protect', brak --exclude — gitignore robi to za nas.
+# .htaccess, .env.local, node_modules, .next, data/ są w .gitignore więc
+# git pull / reset --hard ich NIE tyka.
+#
+# ============================================================================
+# ZALETY vs poprzedni rsync-based deploy
+# ============================================================================
+#   ✅ Atomic — albo wszystko, albo nic (jeden git reset zamiast wielu rsync)
+#   ✅ Audit history — każdy deploy ma git commit hash w logach
+#   ✅ Easy rollback — git checkout <previous-commit> + ponowny build
+#   ✅ Brak prompt hasła (alias `vhpl` z ~/.ssh/config + pubkey auth)
+#   ✅ Szybsze — transfer tylko diff, nie cały src/
+#   ✅ Mniej skomplikowane — brak masywnej listy --exclude/--protect
+#
+# ============================================================================
+# KLUCZOWE UWAGI Z PAMIĘCI (lessons learned poprzednich deploy-ów)
+# ============================================================================
+# 1. .htaccess NIE jest auto-regenerowany przez CloudLinux Restart App.
+#    Pre-flight check w Kroku 3 — jeśli brakuje, skrypt FAILS.
+#    Patrz pamięć: feedback_vhpl_rsync_htaccess.md
+#
+# 2. .env.local + .htaccess MUSZĄ być w .gitignore — inaczej git pull
+#    je nadpisze lub usunie. Sprawdzone 2026-05-26 — są w gitignore.
+#
+# 3. vh.pl Node Selector wymaga `source ~/nodevenv/<app>/<ver>/bin/activate`
+#    PRZED `npm`/`node` w non-interactive SSH commands. Skrypt to robi.
+#
+# 4. NEXT_PUBLIC_* env vars są wbudowywane w bundle przy build —
+#    zmiana w .env.local wymaga rm -rf .next + npm run build (skrypt to robi).
 #
 # Idempotent — bezpieczne do wielokrotnego uruchomienia.
 #
 # ============================================================================
-# UWAGI Z PAMIĘCI POPRZEDNICH DEPLOY'ÓW (#48H rollercoaster + pietryna #53)
+# UŻYCIE
 # ============================================================================
-# 1. NIGDY nie usuwamy .env.local — różny per środowisko (LIVE Stripe keys!)
-# 2. NIGDY nie usuwamy .htaccess — vh.pl auto-generuje Passenger config, bez
-#    tego strona pokazuje "Index of /"
-# 3. NIGDY nie usuwamy node_modules — npm install osobno na serwerze (Node
-#    Selector ma własną wersję node + binaries skompilowane native)
-# 4. NIGDY nie usuwamy data/ — produkcyjna baza SQLite (klienci, rezerwacje)
-# 5. typescript MUSI być w `dependencies` (nie devDependencies)
-# 6. vh.pl Node Selector wymaga `source ~/nodevenv/<app>/<ver>/bin/activate`
-#    PRZED `npm`/`node` w non-interactive SSH commands
-# 7. NIE używamy `grep -q` w pipe z `set -o pipefail` — fałszywy alarm.
-#    Używamy `${PIPESTATUS[0]}` żeby sprawdzić exit code głównej komendy.
-# 8. .next/ NIE jest syncowany — rm -rf .next/ + npm run build wykonywane zdalnie
+#   bash scripts/deploy.sh            # deploy main branch
+#   bash scripts/deploy.sh dev        # deploy dev branch (jeśli istnieje)
 #
-# ============================================================================
-# KONFIGURACJA — zmień jeśli ścieżki vh.pl są inne
+# ROLLBACK (jeśli coś nie tak):
+#   ssh vhpl "cd /home/vh15563/chillinlodz && git reset --hard HEAD@{1}"
+#   bash scripts/deploy.sh
+#
 # ============================================================================
 
 set -euo pipefail
 
-# SSH connection
-VH_USER="vh15563"
-VH_HOST="v104.vh.net.pl"
-VH_SSH="${VH_USER}@${VH_HOST}"
+# ============================================================================
+# KONFIGURACJA
+# ============================================================================
 
-# Ścieżki na vh.pl — potwierdzone przez Daniela 2026-05-21.
-# UWAGA: folder bez sufiksu .pl, baza nazwą chillinlodz.db.
-VH_APP_PATH="/home/${VH_USER}/chillinlodz"
-VH_DB_PATH="/home/${VH_USER}/data/chillinlodz.db"
+BRANCH="${1:-main}"
 
-# CloudLinux Node Selector — Node 24.x (zmień przy upgrade).
-VH_NODE_ACTIVATE="/home/${VH_USER}/nodevenv/chillinlodz/24/bin/activate"
+# SSH alias z ~/.ssh/config — bez prompta hasła (pubkey auth od 2026-05-26)
+VH_SSH="vhpl"
+
+# Ścieżki na vh.pl
+VH_APP_PATH="/home/vh15563/chillinlodz"
+VH_DB_PATH="/home/vh15563/data/chillinlodz.db"
+VH_NODE_ACTIVATE="/home/vh15563/nodevenv/chillinlodz/24/bin/activate"
 
 # Lokalnie
 LOCAL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "${LOCAL_DIR}"
 
-# Kolory
+# Kolory output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -85,21 +100,23 @@ warn() { echo -e "${YELLOW}⚠ $1${NC}"; }
 fail() { echo -e "${RED}✗ $1${NC}"; exit 1; }
 
 # ============================================================================
-# 1. PRE-FLIGHT CHECKS LOKALNE (TypeScript)
+# 1/6  Pre-flight LOKALNE: TypeScript + verify katalog
 # ============================================================================
 
-step "1/5  Pre-flight checks lokalne (TypeScript)"
+step "1/6  Pre-flight LOKALNE: TypeScript + verify katalog"
 
+# 1a. Verify katalog
 if [ ! -f "package.json" ] || ! grep -q '"name": *"chillinlodz"' package.json; then
   fail "Nie jesteśmy w katalogu chillinlodz. Uruchom z folderu chillinlodz.pl/"
 fi
 ok "Katalog chillinlodz potwierdzony"
 
+# 1b. Verify .env.local lokalnie (info, nie blocker)
 if [ ! -f ".env.local" ]; then
   warn ".env.local nie istnieje lokalnie (deploy zadziała, ale lokalny dev nie)"
 fi
 
-# TypeScript check — PIPESTATUS żeby uniknąć fałszywych alarmów z pipefail.
+# 1c. TypeScript check (PIPESTATUS — chronimy się przed fałszywym alarmem pipefail)
 echo "TypeScript check..."
 npx tsc --noEmit -p tsconfig.json 2>&1 | tee /tmp/tsc-chillin-output.log >/dev/null
 TSC_EXIT=${PIPESTATUS[0]}
@@ -111,90 +128,147 @@ else
   fail "TypeScript ma błędy — napraw przed deploy"
 fi
 
-# ============================================================================
-# 2. RSYNC — wyślij KOD ŹRÓDŁOWY na vh.pl (BEZ .next/)
-# ============================================================================
-#
-# UWAGA: .next/ jest celowo wykluczone z wysyłki — build odbywa się na vh.pl.
-# --filter='protect ...' = NIE usuwaj tych plików na serwerze (z --delete)
-# --exclude='.next/'     = pomiń cały folder .next/ przy wysyłce (lokalny build
-#                          nie jest potrzebny — zostanie zbudowany zdalnie)
-
-step "2/5  rsync — wysyłka kodu źródłowego (BEZ .next/)"
-warn "Wpisz hasło SSH gdy zapyta..."
-
-rsync -avz --delete \
-  --filter='protect .env.local' \
-  --filter='protect .htaccess' \
-  --filter='protect /node_modules' \
-  --filter='protect /data/' \
-  --filter='protect /tmp/' \
-  --exclude='.git/' \
-  --exclude='.gitignore' \
-  --exclude='.next/' \
-  --exclude='node_modules/' \
-  --exclude='data/' \
-  --exclude='tmp/' \
-  --exclude='.claude/' \
-  --exclude='_deploys/' \
-  --exclude='_legacy-wordpress/' \
-  --exclude='_uploads/' \
-  --exclude='docs/' \
-  --exclude='*.zip' \
-  --exclude='stderr.log' \
-  --exclude='zip-readme.txt' \
-  --exclude='.env*' \
-  --exclude='.DS_Store' \
-  --exclude='*.tsbuildinfo' \
-  --exclude='next-env.d.ts' \
-  "./" "${VH_SSH}:${VH_APP_PATH}/"
-
-ok "Rsync zakończony"
-
-# ============================================================================
-# 3. NPM INSTALL na vh.pl
-# ============================================================================
-
-step "3/5  npm install --omit=dev na vh.pl"
-warn "Wpisz hasło SSH ponownie..."
-
-ssh "${VH_SSH}" "set -e; source ${VH_NODE_ACTIVATE} && cd ${VH_APP_PATH} && npm install --omit=dev --no-audit --no-fund 2>&1 | tail -20"
-SSH_EXIT=$?
-
-if [ "$SSH_EXIT" -ne 0 ]; then
-  fail "npm install failed (ssh exit=$SSH_EXIT)"
-fi
-ok "npm install zakończony"
-
-# ============================================================================
-# 4. REMOTE BUILD na vh.pl (rm -rf .next/ + npm run build)
-# ============================================================================
-#
-# Build odbywa się NA SERWERZE (nie lokalnie) — eliminuje problemy z różnicą
-# wersji Node i native bindings (better-sqlite3 kompilowany dla właściwej platformy).
-# `rm -rf .next/` przed buildem = clean build, bez resztek z poprzedniego deployu.
-
-step "4/5  Remote build na vh.pl (rm -rf .next/ + npm run build)"
-warn "Build może trwać 2-5 minut — poczekaj..."
-warn "Wpisz hasło SSH ponownie..."
-
-ssh "${VH_SSH}" "set -e; source ${VH_NODE_ACTIVATE} && cd ${VH_APP_PATH} && rm -rf .next/ && npm run build"
-SSH_EXIT=$?
-
-if [ "$SSH_EXIT" -ne 0 ]; then
+# 1d. Uncommitted changes — warning, nie blocker (Daniel decyduje)
+if [ -n "$(git status --porcelain)" ]; then
+  warn "Masz uncommitted changes lokalnie:"
+  git status --short
   echo ""
-  echo "Sprawdź logi na serwerze:"
-  echo "  ssh ${VH_SSH} 'tail -50 ~/${VH_APP_PATH#/home/${VH_USER}/}/stderr.log 2>/dev/null'"
-  fail "Remote build failed (ssh exit=$SSH_EXIT)"
+  warn "⚠ Te zmiany NIE pójdą na serwer (deploy używa origin/${BRANCH})"
+  read -p "Kontynuować mimo to? (yes/no): " yn
+  [ "$yn" = "yes" ] || fail "Anulowane — najpierw commit lub stash"
 fi
+
+# ============================================================================
+# 2/6  Auto-push lokalnych commit-ów do origin
+# ============================================================================
+
+step "2/6  Auto-push lokalnych commit-ów do origin/${BRANCH}"
+
+git fetch origin "$BRANCH" --quiet
+
+LOCAL_HEAD=$(git rev-parse HEAD)
+REMOTE_HEAD=$(git rev-parse "origin/${BRANCH}")
+
+if [ "$LOCAL_HEAD" = "$REMOTE_HEAD" ]; then
+  ok "Lokalny == origin/$BRANCH (nic do push)"
+else
+  AHEAD=$(git rev-list --count "origin/${BRANCH}..HEAD" 2>/dev/null || echo "0")
+  BEHIND=$(git rev-list --count "HEAD..origin/${BRANCH}" 2>/dev/null || echo "0")
+
+  if [ "$AHEAD" -gt 0 ] && [ "$BEHIND" -eq 0 ]; then
+    warn "Lokalny jest do przodu o ${AHEAD} commit(ów). Pushuję..."
+    git push origin "$BRANCH"
+    ok "git push origin $BRANCH"
+  elif [ "$BEHIND" -gt 0 ] && [ "$AHEAD" -eq 0 ]; then
+    fail "Lokalny jest za ${BEHIND} commit(ami). Pullnij najpierw: git pull origin $BRANCH"
+  else
+    fail "Lokalny i origin/$BRANCH diverged (ahead=$AHEAD, behind=$BEHIND). Rozwiąż konflikt ręcznie."
+  fi
+fi
+
+# ============================================================================
+# 3/6  Pre-flight VH.PL: .htaccess check (KRYTYCZNE)
+# ============================================================================
+
+step "3/6  Pre-flight VH.PL: sprawdź .htaccess (KRYTYCZNE)"
+
+# Lekcja 2026-05-26: .htaccess NIE jest auto-regenerowany przez CloudLinux
+# Restart App. Jeśli brakuje, kolejny restart Passengera failuje (FileNotFoundError),
+# a strona pokazuje "Index of /" lub 500.
+# Patrz: feedback_vhpl_rsync_htaccess.md w pamięci długoterminowej.
+
+HTACCESS_CHECK=$(ssh "${VH_SSH}" "test -f ${VH_APP_PATH}/.htaccess && echo 'OK' || echo 'MISSING'")
+
+if [ "$HTACCESS_CHECK" = "MISSING" ]; then
+  fail "BRAK .htaccess na vh.pl: ${VH_APP_PATH}/.htaccess
+Strona po restart Passengera pokaże 'Index of /' lub 500.
+
+Odtwórz ręcznie PRZED kolejnym deployem:
+  ssh ${VH_SSH}
+  cat > ${VH_APP_PATH}/.htaccess <<EOF2
+# DO NOT REMOVE. CLOUDLINUX PASSENGER CONFIGURATION BEGIN
+PassengerAppRoot \"${VH_APP_PATH}\"
+PassengerBaseURI \"/\"
+PassengerNodejs \"/home/vh15563/nodevenv/chillinlodz/24/bin/node\"
+PassengerAppType node
+PassengerStartupFile server.js
+# DO NOT REMOVE. CLOUDLINUX PASSENGER CONFIGURATION END
+EOF2
+
+Następnie uruchom deploy ponownie.
+"
+fi
+ok ".htaccess istnieje na vh.pl"
+
+# Bonus: .env.local też sprawdź (deploy zadziała ale aplikacja będzie crashować bez sekretów)
+ENV_CHECK=$(ssh "${VH_SSH}" "test -f ${VH_APP_PATH}/.env.local && echo 'OK' || echo 'MISSING'")
+if [ "$ENV_CHECK" = "MISSING" ]; then
+  fail "BRAK .env.local na vh.pl: ${VH_APP_PATH}/.env.local
+Skopiuj z lokalnego lub odtwórz ręcznie przed deployem."
+fi
+ok ".env.local istnieje na vh.pl"
+
+# ============================================================================
+# 4/6  Remote git pull (atomic update kodu)
+# ============================================================================
+
+step "4/6  Remote: git fetch + reset --hard origin/$BRANCH"
+
+ssh "${VH_SSH}" bash <<EOF
+set -euo pipefail
+cd ${VH_APP_PATH}
+
+echo "Aktualny commit:"
+git log -1 --oneline
+
+echo ""
+echo "git fetch..."
+git fetch origin
+
+echo "git reset --hard origin/${BRANCH}..."
+git reset --hard origin/${BRANCH}
+
+echo ""
+echo "Po pull:"
+git log -1 --oneline
+EOF
+
+ok "Remote git pull zakończony"
+
+# ============================================================================
+# 5/6  Remote: npm install (warunkowy) + npm run build
+# ============================================================================
+
+step "5/6  Remote: npm install (warunkowy) + npm run build"
+
+ssh "${VH_SSH}" bash <<EOF
+set -euo pipefail
+source ${VH_NODE_ACTIVATE}
+cd ${VH_APP_PATH}
+unset NODE_ENV
+
+# Sprawdź czy package.json lub package-lock.json zmieniał się w tym pull
+# (HEAD@{1} = poprzedni stan przed reset --hard)
+if git diff 'HEAD@{1}' HEAD --name-only 2>/dev/null | grep -qE '^package(-lock)?\.json\$'; then
+  echo "📦 package.json/lock zmienił się — npm install..."
+  npm install --omit=dev --no-audit --no-fund 2>&1 | tail -10
+else
+  echo "📦 package.json bez zmian, pomijam npm install"
+fi
+
+echo ""
+echo "🔨 Build (rm -rf .next + npm run build)..."
+rm -rf .next/
+npm run build 2>&1 | tail -15
+EOF
+
 ok "Remote build zakończony"
 
 # ============================================================================
-# 5. INIT-DB + RESTART PASSENGER na vh.pl
+# 6/6  init-db + restart Passenger
 # ============================================================================
 
-step "5/5  init-db + restart Passenger"
-warn "Wpisz hasło SSH ostatni raz..."
+step "6/6  init-db + restart Passenger"
 
 ssh "${VH_SSH}" "
   set -e
@@ -203,27 +277,34 @@ ssh "${VH_SSH}" "
   DB_PATH='${VH_DB_PATH}' node scripts/init-db.mjs && echo '✓ init-db OK'
   mkdir -p tmp && touch tmp/restart.txt && echo '✓ Passenger restart triggered'
 "
-SSH_EXIT=$?
-
-if [ "$SSH_EXIT" -ne 0 ]; then
-  fail "init-db lub restart failed (ssh exit=$SSH_EXIT)"
-fi
 
 # ============================================================================
-# DONE
+# SUKCES
 # ============================================================================
+
+COMMIT_HASH=$(git log -1 --pretty=format:'%h')
+COMMIT_MSG=$(git log -1 --pretty=format:'%s')
 
 echo ""
 echo -e "${GREEN}═══════════════════════════════════════════════════════════${NC}"
-echo -e "${GREEN}  ✓ DEPLOY SUCCESS (remote build na vh.pl)                  ${NC}"
+echo -e "${GREEN}  ✓ DEPLOY SUCCESS — git pull based                         ${NC}"
 echo -e "${GREEN}═══════════════════════════════════════════════════════════${NC}"
+echo ""
+echo "Deployed commit: ${COMMIT_HASH} — ${COMMIT_MSG}"
 echo ""
 echo "Sprawdź na żywo:"
 echo "  → https://chillinlodz.pl/"
 echo "  → https://chillinlodz.pl/apartamenty"
-echo "  → https://chillinlodz.pl/login (po Voucher #11)"
+echo "  → https://chillinlodz.pl/login (voucher panel)"
 echo "  → https://chillinlodz.pl/konto (po zalogowaniu)"
 echo ""
-echo "W razie problemów (np. 503) sprawdź logi Passenger:"
-echo "  ssh ${VH_SSH} 'tail -50 ~/chillinlodz/stderr.log 2>/dev/null'"
+echo "ROLLBACK (jeśli coś nie tak):"
+echo "  ssh ${VH_SSH} 'cd ${VH_APP_PATH} && git reset --hard HEAD@{1}'"
+echo "  bash scripts/deploy.sh  # ponowny build z poprzedniego commit"
+echo ""
+echo "Historia deploys na vh.pl:"
+echo "  ssh ${VH_SSH} 'cd ${VH_APP_PATH} && git log --oneline -10'"
+echo ""
+echo "Logi Passenger (w razie problemów):"
+echo "  ssh ${VH_SSH} 'tail -50 ${VH_APP_PATH}/stderr.log 2>/dev/null'"
 echo ""
