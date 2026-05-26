@@ -1,0 +1,27 @@
+{
+  "name": "Chill In Łódź — Luxury Apartments",
+  "short_name": "Chill In Łódź",
+  "description": "Luksusowe apartamenty na wynajem krótkoterminowy w Łodzi. Ponad 20 obiektów w najlepszych lokalizacjach.",
+  "lang": "pl-PL",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#9e8e7e",
+  "background_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/web-app-manifest-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/web-app-manifest-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "categories": ["travel", "lifestyle"]
+}

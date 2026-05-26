@@ -1,0 +1,234 @@
+#!/usr/bin/env node
+/**
+ * Inicjalizacja bazy SQLite dla systemu voucherów / kont klienta.
+ *
+ * Uruchamiane:
+ *   - lokalnie:  node scripts/init-db.mjs
+ *   - na vh.pl:  node /home/USER/public_html/scripts/init-db.mjs
+ *
+ * Idempotentne — tworzy tabele tylko gdy nie istnieją. Bezpieczne do
+ * uruchamiania wielokrotnie.
+ *
+ * Wymagana zmienna środowiskowa:
+ *   DB_PATH = ścieżka do pliku .db (np. /home/USER/data/chillinlodz.db)
+ *
+ * WAŻNE: katalog wskazany w DB_PATH MUSI istnieć i być zapisywalny dla
+ * usera, pod którym chodzi Node.js (CloudLinux LVE). Plik .db zostanie
+ * utworzony automatycznie przy pierwszym uruchomieniu.
+ */
+
+import Database from "better-sqlite3";
+import path from "node:path";
+import fs from "node:fs";
+
+const DB_PATH = process.env.DB_PATH || path.resolve(process.cwd(), "data/app.db");
+
+// Upewnij się, że katalog rodzica istnieje.
+const dir = path.dirname(DB_PATH);
+if (!fs.existsSync(dir)) {
+  fs.mkdirSync(dir, { recursive: true });
+  console.log(`[init-db] Created directory: ${dir}`);
+}
+
+console.log(`[init-db] Opening database at: ${DB_PATH}`);
+const db = new Database(DB_PATH);
+
+// WAL mode = lepsze concurrency dla web workloadu (wielu czytelników, jeden pisarz).
+db.pragma("journal_mode = WAL");
+db.pragma("foreign_keys = ON");
+
+// ── Tabela: users ─────────────────────────────────────────────────
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    email           TEXT UNIQUE NOT NULL COLLATE NOCASE,
+    password_hash   TEXT NOT NULL,
+    first_name      TEXT NOT NULL,
+    last_name       TEXT NOT NULL,
+    phone           TEXT,
+    email_verified  INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+`);
+
+// ── Tabela: vouchers ──────────────────────────────────────────────
+//
+// Każdy user dostaje WELCOME voucher na 5% przy rejestracji. Voucher jest
+// jednorazowy (status: active → used) i przypisany na sztywno do user_id.
+// Pole `used_for_pi` przechowuje ID Stripe PaymentIntenta, w którym został
+// wykorzystany — pozwala to później prześledzić w księgowości.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS vouchers (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL,
+    code            TEXT UNIQUE NOT NULL COLLATE NOCASE,
+    percentage      INTEGER NOT NULL CHECK (percentage > 0 AND percentage <= 50),
+    status          TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'used', 'expired')),
+    expires_at      TEXT,
+    used_at         TEXT,
+    used_for_pi     TEXT,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_vouchers_user_id ON vouchers(user_id);
+  CREATE INDEX IF NOT EXISTS idx_vouchers_code ON vouchers(code);
+  CREATE INDEX IF NOT EXISTS idx_vouchers_status ON vouchers(status);
+`);
+
+// ── Tabela: password_resets ───────────────────────────────────────
+//
+// Reset hasła dwoma kanałami:
+//  - SMS: 6-cyfrowy kod (method='sms')
+//  - Email: 32-znakowy URL-safe token (method='email')
+//
+// Pole `code_or_token`:
+//  - Dla SMS to "123456" (6 cyfr) — user wpisuje w formularzu
+//  - Dla email to "abc123def456..." (32 znaki) — w URL: /reset-hasla/<token>
+//
+// `attempts` rośnie przy każdej nieudanej próbie SMS (>5 → invalid).
+// `used_at` non-null po pomyślnej zmianie hasła — record jest jednorazowy.
+// `expires_at` = created_at + 15 min.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS password_resets (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL,
+    method          TEXT NOT NULL CHECK (method IN ('sms', 'email')),
+    code_or_token   TEXT UNIQUE NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    used_at         TEXT,
+    expires_at      TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id);
+  CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(code_or_token);
+  CREATE INDEX IF NOT EXISTS idx_password_resets_expires ON password_resets(expires_at);
+`);
+
+// ── Tabela: webhook_events ────────────────────────────────────────
+//
+// Idempotencja webhooków Stripe. Stripe gwarantuje at-least-once delivery —
+// ten sam event może przyjść kilka razy (retry po naszym 5xx, ręczny replay
+// z Dashboardu, race condition po restart procesu Passenger).
+//
+// Logika w `src/lib/webhook-dedup.ts`:
+//   - INSERT OR IGNORE z status='received' przed business logic
+//   - Po zakończeniu UPDATE na 'ok' | 'error' | 'skipped'
+//   - 'ok'/'skipped' = terminalny sukces → kolejne wywołania pomijane
+//   - 'received'/'error' = w trakcie lub porażka → kolejne wywołanie procesuje ponownie
+//     (poprawna obsługa retry po naszym 500)
+//
+// `payload` przechowuje JSON event.data (do debugowania, max ~100KB).
+// `error_msg` non-null gdy status='error'.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS webhook_events (
+    event_id       TEXT PRIMARY KEY,
+    event_type     TEXT NOT NULL,
+    received_at    INTEGER NOT NULL,
+    processed_at   INTEGER,
+    status         TEXT NOT NULL DEFAULT 'received'
+                   CHECK (status IN ('received', 'ok', 'error', 'skipped')),
+    payload        TEXT,
+    error_msg      TEXT
+  );
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_webhook_events_received_at ON webhook_events(received_at);
+  CREATE INDEX IF NOT EXISTS idx_webhook_events_status ON webhook_events(status);
+  CREATE INDEX IF NOT EXISTS idx_webhook_events_type ON webhook_events(event_type);
+`);
+
+
+// ── Tabela: booking_sequence ──────────────────────────────────────
+//
+// Atomowy generator sekwencji per rok dla bookingId (schema v1.1, format
+// CHILL-2026-NNNNN). Generowanie w src/lib/booking-id.ts używa
+//   INSERT OR UPDATE RETURNING last_seq
+// co w SQLite 3.35+ jest jednym atomic statement — race-free pod wieloma
+// Passenger workerami na vh.pl.
+//
+// Sekwencja "marnuje się" przy porzuconych rezerwacjach (klient zamyka kartę
+// przed opłaceniem) — to akceptowane, alternatywą byłby update po webhook
+// success (komplikuje idempotencję + klient nie widziałby ID na sukces page).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS booking_sequence (
+    year      INTEGER PRIMARY KEY,
+    last_seq  INTEGER NOT NULL DEFAULT 0
+  );
+`);
+
+// ── Tabela: bookings_legacy_meta ──────────────────────────────────
+//
+// Audit log dla pól które dziś (przed bumpem schematu v1.1) były w
+// pi.metadata, a giną w kanonicznym schemacie:
+//   - voucher_user_id  (który user dostał rabat)
+//   - original_amount  (cena przed rabatem)
+//
+// Te dane przydadzą się przy księgowości / debugowaniu. Schemat v1.0 ich nie
+// ma (są chillinlodz-only, Pietryna nie ma userów ani voucherów), więc trzymamy
+// lokalnie. Pełen audit wszystkich rezerwacji (tabela `bookings`) wejdzie w #47.
+//
+// Zapisujemy w `create-intent` (NIE w webhook) — webhook może się powtórzyć
+// przez Stripe retry, a `create-intent` jest jednokrotne per próba płatności.
+// Tylko rezerwacje z voucherem trafiają tu (~10% wolumenu).
+//
+// Konwencje pól:
+//   - `_gr` suffix = wartość w groszach (1/100 PLN), integer. Spójne z
+//     PaymentIntent.amount i `*Gr` polami w `stripe-metadata.ts`.
+//   - `created_at` jest INTEGER (unix ms, jak w `webhook_events.received_at`)
+//     a nie TEXT/datetime('now') jak w `users`/`vouchers` — celowo, by
+//     audit logi (webhook_events + bookings_legacy_meta) miały spójny format
+//     czasu. App warstwa zawsze wstrzykuje `Date.now()` w `insertLegacyMeta`.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS bookings_legacy_meta (
+    booking_id              TEXT PRIMARY KEY,
+    payment_intent_id       TEXT NOT NULL,
+    voucher_user_id         INTEGER,
+    voucher_code            TEXT,
+    original_accommodation_gr INTEGER,   -- cena pobytu PRZED rabatem (grosze)
+    created_at              INTEGER NOT NULL   -- unix ms
+  );
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_bookings_legacy_pi ON bookings_legacy_meta(payment_intent_id);
+`);
+
+console.log("[init-db] Schema verified. Tables:");
+const tables = db
+  .prepare(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+  )
+  .all();
+tables.forEach((t) => console.log("  -", t.name));
+
+const userCount = db.prepare("SELECT COUNT(*) AS n FROM users").get().n;
+const voucherCount = db.prepare("SELECT COUNT(*) AS n FROM vouchers").get().n;
+const resetCount = db.prepare("SELECT COUNT(*) AS n FROM password_resets").get().n;
+const webhookCount = db.prepare("SELECT COUNT(*) AS n FROM webhook_events").get().n;
+const bookingSeq = db.prepare("SELECT year, last_seq FROM booking_sequence ORDER BY year").all();
+const legacyCount = db.prepare("SELECT COUNT(*) AS n FROM bookings_legacy_meta").get().n;
+console.log(
+  `[init-db] Current state: ${userCount} users, ${voucherCount} vouchers, ` +
+    `${resetCount} active resets, ${webhookCount} webhook events, ` +
+    `${legacyCount} legacy booking meta records`
+);
+if (bookingSeq.length > 0) {
+  bookingSeq.forEach(b => console.log(`[init-db]   booking_sequence ${b.year}: last_seq=${b.last_seq}`));
+}
+
+db.close();
+console.log("[init-db] Done.");

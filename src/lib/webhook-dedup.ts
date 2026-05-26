@@ -1,0 +1,143 @@
+/**
+ * Webhook idempotency / deduplication.
+ *
+ * Stripe gwarantuje at-least-once delivery — ten sam event może przyjść
+ * 2-3 razy (retry sieciowy, restart procesu Passenger, ręczny replay
+ * z Dashboardu Stripe). Ten moduł zapewnia że event z danym `event.id`
+ * zostanie przetworzony tylko raz na status terminalny ('ok' lub 'skipped').
+ *
+ * Logika:
+ *   1. Pierwsze przyjęcie → INSERT z status='received', zwraca 'first'.
+ *   2. Retry po naszym 500 (status='received' lub 'error') → zwraca 'retry'.
+ *   3. True duplikat (status='ok' lub 'skipped') → zwraca 'completed' (POMIŃ).
+ *
+ * Schemat tabeli `webhook_events` jest w `scripts/init-db.mjs`. Aplikuj go
+ * przez `node scripts/init-db.mjs` przed pierwszym deploy zmian.
+ *
+ * Powiązane dokumenty:
+ *   - 06_Webhook_Specification.md §4 (Płatności Stripe)
+ *   - 07_Bezpieczenstwo_i_PCI.md §5 (weryfikacja sygnatury, kontekst)
+ */
+
+import { getDb } from "./db";
+
+/** Rezultat funkcji markEventReceived — decyduje czy procesować dalej. */
+export type DedupResult = "first" | "retry" | "completed";
+
+/** Statusy w kolumnie `webhook_events.status`. */
+export type EventStatus = "received" | "ok" | "error" | "skipped";
+
+interface StatusRow {
+  status: EventStatus;
+}
+
+/**
+ * Atomowo zapisz event w bazie i zwróć status deduplikacji.
+ *
+ * @param eventId    Stripe event.id (`evt_xxxxx`)
+ * @param eventType  Stripe event.type (np. `payment_intent.succeeded`)
+ * @param payload    Opcjonalne event.data — zostanie zserializowane do JSON
+ *                   i zapisane w kolumnie `payload` (max ~100KB).
+ *
+ * @returns
+ *   - `'first'`     — pierwsze przyjęcie eventu, PROCESUJ
+ *   - `'retry'`     — był wcześniej (status `received` lub `error`), PROCESUJ ponownie
+ *                     (typowo Stripe retry po naszym 5xx)
+ *   - `'completed'` — już zakończony pomyślnie (`ok` lub `skipped`), POMIŃ
+ */
+export function markEventReceived(
+  eventId: string,
+  eventType: string,
+  payload?: unknown
+): DedupResult {
+  const db = getDb();
+  const now = Date.now();
+
+  // Atomowy INSERT OR IGNORE — przy równoległym wywołaniu wygra tylko jeden wątek.
+  // Pozostałe widzą `changes === 0` i przechodzą do gałęzi sprawdzenia statusu.
+  const payloadJson = payload
+    ? JSON.stringify(payload).slice(0, 100_000) // hard cap, ochrona przed gigantycznymi eventami
+    : null;
+
+  const inserted = db
+    .prepare(
+      `INSERT OR IGNORE INTO webhook_events
+         (event_id, event_type, received_at, status, payload)
+       VALUES (?, ?, ?, 'received', ?)`
+    )
+    .run(eventId, eventType, now, payloadJson);
+
+  if (inserted.changes > 0) {
+    return "first";
+  }
+
+  // Wiersz już istniał — sprawdzamy obecny status, by zdecydować retry vs completed.
+  const row = db
+    .prepare(`SELECT status FROM webhook_events WHERE event_id = ?`)
+    .get(eventId) as StatusRow | undefined;
+
+  if (!row) {
+    // Bardzo nieprawdopodobny race (DELETE między INSERT a SELECT — np. ręczny
+    // cleanup) — defensywnie traktujemy jak 'first', co najwyżej ponownie zrobimy
+    // tę samą pracę (idempotentne handler'y to obsłużą).
+    console.warn(
+      `[webhook-dedup] event ${eventId} INSERT failed (changes=0) but row not found — treating as 'first'`
+    );
+    return "first";
+  }
+
+  if (row.status === "ok" || row.status === "skipped") {
+    return "completed";
+  }
+
+  // 'received' (poprzednie wywołanie crashnęło przed UPDATE) lub 'error'
+  // (poprzednie wywołanie zwróciło 500 i Stripe ponawia) → procesuj ponownie.
+  return "retry";
+}
+
+/**
+ * Zaktualizuj status eventu po zakończeniu business logic.
+ *
+ * @param eventId   Stripe event.id
+ * @param status    `'ok'` — sukces; `'error'` — porażka (caller wraca 5xx → Stripe retry);
+ *                  `'skipped'` — pominięte celowo (test event, inny brand, brak metadata)
+ * @param errorMsg  Opcjonalny komunikat błędu (zapisywany w `error_msg`)
+ */
+export function markEventProcessed(
+  eventId: string,
+  status: "ok" | "error" | "skipped",
+  errorMsg?: string
+): void {
+  const db = getDb();
+  db.prepare(
+    `UPDATE webhook_events
+        SET processed_at = ?, status = ?, error_msg = ?
+      WHERE event_id = ?`
+  ).run(Date.now(), status, errorMsg ?? null, eventId);
+}
+
+/**
+ * Diagnostyka — agregat eventów z ostatnich N dni.
+ * Przydatne do panelu admin oraz CLI sanity check po deploy.
+ */
+export function getRecentWebhookStats(days: number = 7): Array<{
+  event_type: string;
+  status: EventStatus;
+  count: number;
+}> {
+  const since = Date.now() - days * 24 * 60 * 60 * 1000;
+  const db = getDb();
+  return db
+    .prepare(
+      `SELECT event_type, status, COUNT(*) as count
+         FROM webhook_events
+        WHERE received_at >= ?
+        GROUP BY event_type, status
+        ORDER BY count DESC`
+    )
+    .all(since) as Array<{
+    event_type: string;
+    status: EventStatus;
+    count: number;
+  }>;
+}

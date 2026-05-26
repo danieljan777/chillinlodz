@@ -1,0 +1,406 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import Stripe from "stripe";
+import {
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  CalendarDays,
+  Users,
+  Mail,
+  Receipt,
+  Home,
+  MessageCircle,
+} from "lucide-react";
+
+/**
+ * Identyfikator strony — musi być identyczny z `SITE_ID` w
+ * /api/booking/create-intent. Sukces page weryfikuje, że PaymentIntent
+ * pochodzi z TEJ marki, a nie z pietryny (która korzysta z tego samego
+ * konta Stripe).
+ */
+const SITE_ID = "chillinlodz.pl";
+
+interface PageProps {
+  searchParams: Promise<{
+    listing?: string;
+    payment_intent?: string;
+    payment_intent_client_secret?: string;
+    redirect_status?: string;
+  }>;
+}
+
+export const metadata: Metadata = {
+  title: "Rezerwacja potwierdzona",
+  robots: { index: false, follow: false },
+};
+
+type FinalStatus = "succeeded" | "processing" | "failed";
+
+interface BookingDetails {
+  status: FinalStatus;
+  amount: number; // major units (PLN)
+  currency: string;
+  listingName?: string;
+  listingSlug?: string;
+  checkin?: string;
+  checkout?: string;
+  guests?: string;
+  guestEmail?: string;
+  guestFirstName?: string;
+  paymentId: string;
+  errorMessage?: string;
+}
+
+/**
+ * Server-side: pobiera PaymentIntent ze Stripe i mapuje do uniform
+ * BookingDetails. Wymusza multi-brand guard — odrzuca PaymentIntenty z innej
+ * marki (np. pietrynaapartments.pl). Zwraca null gdy:
+ *   - brak STRIPE_SECRET_KEY (dev misconfiguration)
+ *   - PI z innej marki
+ *   - błąd API
+ */
+async function fetchPaymentIntent(
+  piId: string
+): Promise<BookingDetails | null> {
+  const stripeKey = process.env.STRIPE_SECRET_KEY;
+  if (!stripeKey) {
+    console.warn("[sukces] STRIPE_SECRET_KEY missing — skipping PI fetch");
+    return null;
+  }
+
+  try {
+    const stripe = new Stripe(stripeKey);
+    const pi = await stripe.paymentIntents.retrieve(piId);
+
+    // Multi-brand guard: tylko PI z naszej marki (lub legacy bez metadata.site).
+    if (pi.metadata?.site && pi.metadata.site !== SITE_ID) {
+      console.warn(
+        `[sukces] PI ${piId} from site=${pi.metadata.site} — refusing to render`
+      );
+      return null;
+    }
+
+    let status: FinalStatus = "failed";
+    if (pi.status === "succeeded") status = "succeeded";
+    else if (pi.status === "processing" || pi.status === "requires_action")
+      status = "processing";
+
+    const md = pi.metadata || {};
+
+    return {
+      status,
+      amount: pi.amount / 100,
+      currency: pi.currency.toUpperCase(),
+      listingName: md.listing_name || undefined,
+      listingSlug: undefined, // not in metadata yet
+      checkin: md.checkin || undefined,
+      checkout: md.checkout || undefined,
+      guests: md.guests || undefined,
+      guestEmail: md.guest_email || undefined,
+      guestFirstName: md.guest_first_name || undefined,
+      paymentId: pi.id,
+      errorMessage: pi.last_payment_error?.message,
+    };
+  } catch (e) {
+    console.error("[sukces] failed to retrieve PI:", e);
+    return null;
+  }
+}
+
+const fmtPolish = (s?: string) => {
+  if (!s) return "—";
+  const d = new Date(s + "T00:00:00");
+  return d.toLocaleDateString("pl-PL", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  });
+};
+
+const nightsBetween = (a?: string, b?: string) => {
+  if (!a || !b) return 0;
+  const ad = new Date(a + "T00:00:00").getTime();
+  const bd = new Date(b + "T00:00:00").getTime();
+  return Math.max(0, Math.round((bd - ad) / (1000 * 60 * 60 * 24)));
+};
+
+const nightsLabel = (n: number) =>
+  n === 1 ? "noc" : n < 5 ? "noce" : "nocy";
+
+const guestsLabel = (g: string) => (g === "1" ? "gość" : "gości");
+
+const IS_TEST_MODE = (process.env.STRIPE_SECRET_KEY || "").startsWith(
+  "sk_test_"
+);
+
+export default async function CheckoutSuccessPage({ searchParams }: PageProps) {
+  const sp = await searchParams;
+  const urlStatus = sp.redirect_status || "succeeded";
+  const paymentId = sp.payment_intent;
+  const listingSlug = sp.listing;
+
+  // Try to fetch booking details from Stripe. If it fails (no key, wrong
+  // brand, network error), we fall back to showing the URL-based status
+  // without any details.
+  const details = paymentId ? await fetchPaymentIntent(paymentId) : null;
+
+  // Determine final status: prefer fetched details, fallback to URL param.
+  const finalStatus: FinalStatus = details
+    ? details.status
+    : urlStatus === "succeeded"
+      ? "succeeded"
+      : urlStatus === "processing"
+        ? "processing"
+        : "failed";
+
+  const nights = nightsBetween(details?.checkin, details?.checkout);
+
+  // Build a "try again" URL preserving dates/guests from the failed PI.
+  const tryAgainHref =
+    listingSlug && details?.checkin && details?.checkout
+      ? `/rezerwacja/${listingSlug}?checkin=${details.checkin}&checkout=${details.checkout}&guests=${details.guests || 2}`
+      : listingSlug
+        ? `/apartamenty/${listingSlug}`
+        : "/apartamenty";
+
+  return (
+    <div className="pt-28 min-h-screen bg-neutral-50 pb-16">
+      <div className="mx-auto max-w-2xl px-6 py-8">
+        {/* ── HEADER ──────────────────────────────────────────── */}
+        {finalStatus === "succeeded" && (
+          <div className="text-center mb-10">
+            <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-emerald-50 mb-5">
+              <CheckCircle2
+                size={48}
+                className="text-emerald-500"
+                strokeWidth={1.5}
+              />
+            </div>
+            <h1 className="text-3xl md:text-4xl text-brand-dark mb-3">
+              {details?.guestFirstName
+                ? `Dziękujemy, ${details.guestFirstName}!`
+                : "Rezerwacja potwierdzona!"}
+            </h1>
+            <p className="text-neutral-600 leading-relaxed max-w-md mx-auto">
+              Otrzymaliśmy Twoją płatność. W ciągu kilku minut prześlemy
+              potwierdzenie rezerwacji
+              {details?.guestEmail ? (
+                <>
+                  {" "}
+                  na <span className="font-medium text-neutral-900">
+                    {details.guestEmail}
+                  </span>
+                </>
+              ) : (
+                " na Twój email"
+              )}
+              .
+            </p>
+            {IS_TEST_MODE && (
+              <p className="mt-3 inline-block rounded-full bg-amber-100 text-amber-900 text-xs font-semibold px-3 py-1">
+                TEST MODE — Twoja karta nie została obciążona
+              </p>
+            )}
+          </div>
+        )}
+
+        {finalStatus === "processing" && (
+          <div className="text-center mb-10">
+            <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-amber-50 mb-5">
+              <Loader2
+                size={48}
+                className="text-amber-500 animate-spin"
+                strokeWidth={1.5}
+              />
+            </div>
+            <h1 className="text-3xl md:text-4xl text-brand-dark mb-3">
+              Przetwarzamy Twoją płatność
+            </h1>
+            <p className="text-neutral-600 leading-relaxed max-w-md mx-auto">
+              To zwykle trwa kilka minut (np. przy płatności BLIK). Gdy
+              płatność zostanie potwierdzona, automatycznie wyślemy Ci email.
+              Możesz spokojnie zamknąć tę stronę.
+            </p>
+          </div>
+        )}
+
+        {finalStatus === "failed" && (
+          <div className="text-center mb-10">
+            <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-red-50 mb-5">
+              <AlertTriangle
+                size={48}
+                className="text-red-500"
+                strokeWidth={1.5}
+              />
+            </div>
+            <h1 className="text-3xl md:text-4xl text-brand-dark mb-3">
+              Płatność nie powiodła się
+            </h1>
+            <p className="text-neutral-600 leading-relaxed max-w-md mx-auto">
+              Twoje konto NIE zostało obciążone.{" "}
+              {details?.errorMessage ? (
+                <>
+                  Powód:{" "}
+                  <span className="text-red-700 font-medium">
+                    {details.errorMessage}
+                  </span>
+                </>
+              ) : (
+                "Spróbuj ponownie lub wybierz inną metodę płatności."
+              )}
+            </p>
+          </div>
+        )}
+
+        {/* ── DETAILS CARD — gdy mamy dane i nie failed ───────── */}
+        {details && finalStatus !== "failed" && (
+          <div className="rounded-2xl bg-white border border-neutral-200 overflow-hidden mb-6 shadow-sm">
+            <div className="p-6 border-b border-neutral-100">
+              <h2 className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 mb-4">
+                Szczegóły rezerwacji
+              </h2>
+              {details.listingName && (
+                <p className="text-lg font-medium text-brand-dark mb-5">
+                  {details.listingName}
+                </p>
+              )}
+              <div className="space-y-4 text-sm">
+                <div className="flex items-start gap-3">
+                  <CalendarDays
+                    size={18}
+                    className="text-neutral-400 mt-0.5 flex-shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-neutral-900">
+                      {fmtPolish(details.checkin)} →{" "}
+                      {fmtPolish(details.checkout)}
+                    </div>
+                    {nights > 0 && (
+                      <div className="text-xs text-neutral-500 mt-0.5">
+                        {nights} {nightsLabel(nights)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {details.guests && (
+                  <div className="flex items-center gap-3">
+                    <Users
+                      size={18}
+                      className="text-neutral-400 flex-shrink-0"
+                    />
+                    <span className="text-neutral-900">
+                      {details.guests} {guestsLabel(details.guests)}
+                    </span>
+                  </div>
+                )}
+                {details.guestEmail && (
+                  <div className="flex items-center gap-3">
+                    <Mail
+                      size={18}
+                      className="text-neutral-400 flex-shrink-0"
+                    />
+                    <span className="text-neutral-900 break-all">
+                      {details.guestEmail}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="p-6 bg-neutral-50 flex items-center justify-between">
+              <span className="flex items-center gap-2 text-base font-semibold text-neutral-900">
+                <Receipt size={18} className="text-neutral-500" />
+                {finalStatus === "succeeded" ? "Zapłacono" : "Do zapłaty"}
+              </span>
+              <span className="text-base font-semibold text-neutral-900 tabular-nums">
+                {details.amount} {details.currency}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* ── "Co dalej?" — tylko dla succeeded ──────────────── */}
+        {finalStatus === "succeeded" && (
+          <div className="rounded-2xl bg-white border border-neutral-200 p-6 mb-6 shadow-sm">
+            <h2 className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 mb-5">
+              Co dalej?
+            </h2>
+            <div className="space-y-4 text-sm text-neutral-700 leading-relaxed">
+              <Step n={1}>
+                W ciągu kilku minut otrzymasz email z potwierdzeniem
+                rezerwacji oraz numerem.
+              </Step>
+              <Step n={2}>
+                Najpóźniej dzień przed przyjazdem prześlemy Ci instrukcję
+                check-in (kod do zamka, dokładny adres, dane kontaktowe
+                opiekuna).
+              </Step>
+              <Step n={3}>
+                W razie pytań napisz lub zadzwoń — pomożemy z dojazdem,
+                parkingiem i atrakcjami w okolicy.
+              </Step>
+            </div>
+          </div>
+        )}
+
+        {/* ── Payment ID footer ──────────────────────────────── */}
+        {paymentId && (
+          <p className="text-center text-xs text-neutral-400 mb-6">
+            Numer transakcji:{" "}
+            <span className="font-mono">{paymentId}</span>
+          </p>
+        )}
+
+        {/* ── CTAs ───────────────────────────────────────────── */}
+        <div className="flex flex-col sm:flex-row gap-3 justify-center">
+          {finalStatus === "failed" ? (
+            <>
+              <Link
+                href={tryAgainHref}
+                className="inline-flex items-center justify-center gap-2 rounded-full bg-brand-dark px-6 py-3 text-sm font-medium text-white hover:bg-neutral-700 transition-colors"
+              >
+                Spróbuj ponownie
+              </Link>
+              <Link
+                href="/kontakt"
+                className="inline-flex items-center justify-center gap-2 rounded-full border border-neutral-300 px-6 py-3 text-sm font-medium text-neutral-700 hover:border-brand-dark hover:text-brand-dark transition-colors"
+              >
+                <MessageCircle size={16} />
+                Skontaktuj się z nami
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link
+                href="/"
+                className="inline-flex items-center justify-center gap-2 rounded-full bg-brand-dark px-6 py-3 text-sm font-medium text-white hover:bg-neutral-700 transition-colors"
+              >
+                <Home size={16} />
+                Wróć do strony głównej
+              </Link>
+              <Link
+                href="/kontakt"
+                className="inline-flex items-center justify-center gap-2 rounded-full border border-neutral-300 px-6 py-3 text-sm font-medium text-neutral-700 hover:border-brand-dark hover:text-brand-dark transition-colors"
+              >
+                <MessageCircle size={16} />
+                Kontakt
+              </Link>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Step({ n, children }: { n: number; children: React.ReactNode }) {
+  return (
+    <div className="flex gap-3">
+      <span className="flex-shrink-0 w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center justify-center">
+        {n}
+      </span>
+      <p className="pt-0.5">{children}</p>
+    </div>
+  );
+}
