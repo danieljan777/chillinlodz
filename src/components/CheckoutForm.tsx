@@ -1058,6 +1058,10 @@ export function CheckoutForm({
                 // Min. 50 grosze (Stripe minimum).
                 amount: Math.max(50, Math.round(total * 100)),
                 currency: apartment.currency.toLowerCase(),
+                // Explicit lista metod (2026-05-27) — MUSI matchować
+                // `payment_method_types` w create-intent. Wymusza BLIK obok karty.
+                // Wallets (Apple/Google Pay/Link) handled przez ExpressCheckoutElement.
+                paymentMethodTypes: ["card", "blik"],
                 appearance: {
                   theme: "stripe",
                   variables: {

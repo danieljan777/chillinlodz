@@ -386,10 +386,27 @@ export function UnifiedCheckout({
         </div>
       </div>
 
-      {/* Standard PaymentElement (karta, BLIK, P24, przelew online) */}
+      {/* Standard PaymentElement (karta + BLIK po aktywacji 2026-05-27).
+          P24 wyłączone (decyzja Daniela: branża accommodation nie wspierana).
+          BLIK pierwszy w kolejności — preferowane dla polskich klientów (~70% trafficu chillin).
+
+          defaultValues.billingDetails.address.country = "PL" (2026-05-27):
+          KRYTYCZNE dla BLIK detection — Stripe Elements nie pokazuje BLIK gdy
+          nie wie że klient jest z Polski. Geo IP (localhost na dev) + currency PLN
+          + locale PL nie wystarczają. Explicit country="PL" → BLIK się pojawia.
+          Plus na produkcji to też przyspiesza loading bo Stripe nie musi czekać
+          na browser geo detection. */}
       <PaymentElement
         options={{
           layout: { type: "tabs", defaultCollapsed: false },
+          paymentMethodOrder: ["blik", "card"],
+          defaultValues: {
+            billingDetails: {
+              address: {
+                country: "PL",
+              },
+            },
+          },
         }}
       />
 

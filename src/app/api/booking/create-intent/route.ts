@@ -567,7 +567,12 @@ export async function POST(req: NextRequest) {
     const paymentIntent = await stripe.paymentIntents.create({
       amount: totalGr,
       currency: "pln",
-      automatic_payment_methods: { enabled: true },
+      // Explicit lista metod (2026-05-27): wcześniej `automatic_payment_methods`
+      // pomijał BLIK mimo aktywacji w Dashboard. Explicit `payment_method_types`
+      // wymusza widoczność. Decyzja Daniela: P24 nie wspierany dla branży
+      // accommodation, więc tylko `card` + `blik`. Apple/Google Pay / Link
+      // są obsłużone NIEZALEŻNIE przez ExpressCheckoutElement w UI (wallet API).
+      payment_method_types: ["card", "blik"],
       receipt_email: body.guest.email,
       description: `${raw.apartmentName} (${body.checkin} → ${body.checkout})`,
       // Statement descriptor: klient widzi "LODZ* CHILLIN" na wyciągu bankowym.
