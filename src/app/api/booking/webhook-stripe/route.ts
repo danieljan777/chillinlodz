@@ -14,6 +14,7 @@ import {
   fromStripeMetadata,
   type RawBookingMetadata,
 } from "../../../../lib/stripe-metadata";
+import { upsertEarlyLateMeta } from "../../../../lib/bookings-legacy-meta";
 
 /**
  * Identyfikator strony — musi być identyczny z `SITE_ID` w
@@ -140,6 +141,45 @@ export async function POST(req: NextRequest) {
         skipped: "different brand",
         site: meta.site,
       });
+    }
+
+    // ── Early/Late check-in audit (FAZA 7, feature 2026-05-27) ──────
+    // Zapisujemy 6 pól z Stripe metadata (v1.2) do bookings_legacy_meta
+    // dla cockpit display + refund logic. UPSERT — bezpieczny w obecności
+    // Stripe retry (idempotent) i dla rezerwacji z voucherem (które już mają
+    // rekord z create-intent — wtedy UPDATE existing fields).
+    //
+    // Robimy PRZED ciężkimi operacjami (Hostify create, email) bo jest tani
+    // (single SQL upsert) i wartość audyt ma niezależnie od czy reszta flow
+    // pójdzie OK.
+    if (
+      meta.bookingId &&
+      ((meta.earlyCheckinHours ?? 0) > 0 || (meta.lateCheckoutHours ?? 0) > 0)
+    ) {
+      try {
+        upsertEarlyLateMeta({
+          bookingId: meta.bookingId,
+          paymentIntentId: pi.id,
+          earlyHours: meta.earlyCheckinHours ?? 0,
+          lateHours: meta.lateCheckoutHours ?? 0,
+          earlyGr: meta.earlyCheckinGr ?? 0,
+          lateGr: meta.lateCheckoutGr ?? 0,
+          actualCheckin: meta.actualCheckinTime ?? null,
+          actualCheckout: meta.actualCheckoutTime ?? null,
+        });
+        console.log(
+          `[stripe-webhook] early/late audit saved: booking=${meta.bookingId} ` +
+            `early=${meta.earlyCheckinHours ?? 0}h late=${meta.lateCheckoutHours ?? 0}h ` +
+            `extras=${((meta.earlyCheckinGr ?? 0) + (meta.lateCheckoutGr ?? 0)) / 100} PLN ` +
+            `actual ${meta.actualCheckinTime ?? "16:00"} → ${meta.actualCheckoutTime ?? "11:00"}`,
+        );
+      } catch (e) {
+        // NIE blokuj webhook'a — audit fail jest tolerowany, ważne że Stripe payment OK.
+        console.error(
+          `[stripe-webhook] upsertEarlyLateMeta failed for ${meta.bookingId}:`,
+          e,
+        );
+      }
     }
 
     // TEST MODE GUARD — Hostify ma jedną bazę produkcyjną, więc każda rezerwacja
@@ -551,6 +591,18 @@ function sendBookingConfirmationEmailSafe(
     paymentId: pi.id,
     bookingId: meta.bookingId,
     isTestMode,
+    // Early/Late check-in (FAZA 8) — przekazujemy tylko gdy klient wybrał extras.
+    earlyLate:
+      (meta.earlyCheckinHours ?? 0) > 0 || (meta.lateCheckoutHours ?? 0) > 0
+        ? {
+            earlyHours: meta.earlyCheckinHours ?? 0,
+            lateHours: meta.lateCheckoutHours ?? 0,
+            earlyGr: meta.earlyCheckinGr ?? 0,
+            lateGr: meta.lateCheckoutGr ?? 0,
+            actualCheckin: meta.actualCheckinTime ?? "16:00",
+            actualCheckout: meta.actualCheckoutTime ?? "11:00",
+          }
+        : undefined,
   })
     .then((ok) => {
       console.log(
@@ -619,6 +671,19 @@ function sendBookingAdminEmailSafe(
     voucherCode: meta.voucherCode || undefined,
     voucherDiscountPercent: meta.voucherDiscountPercent ?? undefined,
     customerNotes: meta.customerNotes || undefined,
+    // Early/Late check-in (FAZA 8) — admin widzi godziny + breakdown ceny
+    // dla coordynacji housekeeping + accounting.
+    earlyLate:
+      (meta.earlyCheckinHours ?? 0) > 0 || (meta.lateCheckoutHours ?? 0) > 0
+        ? {
+            earlyHours: meta.earlyCheckinHours ?? 0,
+            lateHours: meta.lateCheckoutHours ?? 0,
+            earlyGr: meta.earlyCheckinGr ?? 0,
+            lateGr: meta.lateCheckoutGr ?? 0,
+            actualCheckin: meta.actualCheckinTime ?? "16:00",
+            actualCheckout: meta.actualCheckoutTime ?? "11:00",
+          }
+        : undefined,
     paymentIntentId: pi.id,
     bookingId: meta.bookingId,
     isTestMode: opts.isTestMode,

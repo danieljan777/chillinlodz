@@ -207,6 +207,34 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_bookings_legacy_pi ON bookings_legacy_meta(payment_intent_id);
 `);
 
+// ── Migracja: 6 kolumn dla Early/Late check-in (FAZA 7, 2026-05-27) ─
+//
+// SQLite NIE wspiera `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`. Sprawdzamy
+// przez `pragma table_info(...)` i robimy ALTER tylko gdy kolumna nie istnieje.
+// Idempotent — bezpieczne do wielokrotnego uruchomienia.
+//
+// Kolumny zapisywane w webhook handler po payment_intent.succeeded gdy klient
+// wybrał early/late w formularzu rezerwacji. Cena per godzina (early_gr/late_gr)
+// w groszach — TIER A (5000) lub TIER B (10000) w zależności od pojemności apt.
+// actual_checkin/checkout w formacie "HH:MM" — display dla cockpit + email.
+const existingCols = new Set(
+  db.pragma("table_info(bookings_legacy_meta)").map((c) => c.name)
+);
+const earlyLateCols = [
+  { name: "early_hours",     ddl: "early_hours INTEGER DEFAULT 0" },
+  { name: "late_hours",      ddl: "late_hours INTEGER DEFAULT 0" },
+  { name: "early_gr",        ddl: "early_gr INTEGER DEFAULT 0" },
+  { name: "late_gr",         ddl: "late_gr INTEGER DEFAULT 0" },
+  { name: "actual_checkin",  ddl: "actual_checkin TEXT" },   // HH:MM, NULL = standard 16:00
+  { name: "actual_checkout", ddl: "actual_checkout TEXT" },  // HH:MM, NULL = standard 11:00
+];
+for (const col of earlyLateCols) {
+  if (!existingCols.has(col.name)) {
+    db.exec(`ALTER TABLE bookings_legacy_meta ADD COLUMN ${col.ddl}`);
+    console.log(`[init-db] Migration: added column bookings_legacy_meta.${col.name}`);
+  }
+}
+
 console.log("[init-db] Schema verified. Tables:");
 const tables = db
   .prepare(

@@ -17,6 +17,8 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { UnifiedCheckout } from "../components/UnifiedCheckout";
+import { EarlyLateCheckinPicker } from "../components/EarlyLateCheckinPicker";
+import { calculatePrice as calculateExtrasPrice } from "../lib/early-late-checkin";
 import type { Listing } from "../lib/hostify";
 import { isValidNipPl } from "../lib/stripe-metadata";
 import { ISO_COUNTRY_CODES } from "../lib/iso-countries";
@@ -259,6 +261,14 @@ export function CheckoutForm({
   // Pre-fill kodem usera, ale NIE auto-aplikujemy — gość musi kliknąć
   // "Zastosuj" aby zobaczyć zniżkę. To dodatkowa warstwa: discount
   // pojawia się na ekranie tylko po explicit user action.
+  // Early/Late check-in (Sub-faza FAZA 6 — feature 2026-05-27) ──────
+  // Stan synchronizowany przez `EarlyLateCheckinPicker` callback onChange.
+  // Default 0 = standard godziny (check-in 16:00 / check-out 11:00).
+  // extrasGr (groszy) używane do aktualizacji `total` w pricing summary.
+  const [earlyHours, setEarlyHours] = useState(0);
+  const [lateHours, setLateHours] = useState(0);
+  const [extrasGr, setExtrasGr] = useState(0);
+
   const [voucherCode, setVoucherCode] = useState(activeVoucher?.code || "");
   const [voucherApplied, setVoucherApplied] = useState<{
     code: string;
@@ -353,10 +363,13 @@ export function CheckoutForm({
     : 0;
 
   // Total uwzględnia OBA discounts (w praktyce tylko jeden naraz —
-  // willCreateAccountWithVoucher wyklucza voucherApplied i vice versa).
+  // willCreateAccountWithVoucher wyklucza voucherApplied i vice versa)
+  // oraz extras early/late check-in (FAZA 6 — dodawane DO total, nie odjmowane).
+  // Voucher rabat dotyczy TYLKO noclegu (NIE extras) — zgodnie z Decyzją 9 spec.
+  const extrasPln = extrasGr / 100;
   const total = Math.max(
     0,
-    subtotal - voucherDiscount - welcomeVoucherDiscount
+    subtotal - voucherDiscount - welcomeVoucherDiscount + extrasPln
   );
   const avgPerNight = nights > 0 ? Math.round(accommodation / nights) : 0;
 
@@ -429,7 +442,7 @@ export function CheckoutForm({
   // kliknięciu "Zastosuj" + ponownie server-side w create-intent.
 
   return (
-    <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr,420px]">
+    <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_420px]">
       {/* ── Left: form ────────────────────────────────────────────── */}
       <div className="space-y-8">
         {/* Sekcja 1: Twoja podróż */}
@@ -612,6 +625,28 @@ export function CheckoutForm({
             </div>
           )}
         </section>
+
+        {/* Sekcja 2.9: Opcje dodatkowe — Early/Late check-in (FAZA 6, feature 2026-05-27)
+            ──────────────────────────────────────────────────────
+            Premium add-on: klient płaci 50 zł/h (TIER A ≤6 osób) lub
+            100 zł/h (TIER B >6 osób) za wcześniejsze meldowanie / późniejsze
+            wymeldowanie. Collapsed by default (decyzja 8 spec).
+            Renderowane TYLKO gdy są wybrane daty (potrzebne do Hostify check).
+            UMIESZCZONA PRZED Regulaminem — osobna ramka, czytelna hierarchia
+            (Daniel UX feedback 2026-05-27 wieczór). */}
+        {nights > 0 && (
+          <EarlyLateCheckinPicker
+            apartmentSlug={apartment.slug}
+            checkInDate={checkin}
+            checkOutDate={checkout}
+            onChange={(early, late, gr) => {
+              setEarlyHours(early);
+              setLateHours(late);
+              setExtrasGr(gr);
+            }}
+            disabled={false}
+          />
+        )}
 
         {/* Sekcja 3: Polityka anulowania (akceptacja) */}
         <section className="rounded-2xl bg-white border border-neutral-200 p-6">
@@ -1009,6 +1044,13 @@ export function CheckoutForm({
               w momencie submit (UnifiedCheckout robi to atomic). */}
           {total > 0 ? (
             <Elements
+              // KLUCZOWE (fix 2026-05-27 po feature Early/Late):
+              // Klucz oparty na DATACH + apartamencie (stałe per booking),
+              // NIE na `total` (zmienia się reaktywnie gdy klient klika Picker).
+              // Bez `key` zmiana total → React Stripe.js próbuje elements.update()
+              // który czasem failuje race condition → "Could not retrieve elements store".
+              // Z `key` stabilnym: Stripe Elements zostaje zmountowane, options auto-update OK.
+              key={`${apartment.slug}-${checkin}-${checkout}-${apartment.currency}`}
               stripe={stripePromise}
               options={{
                 mode: "payment",
@@ -1048,6 +1090,8 @@ export function CheckoutForm({
                 onInvoiceValidationError={(err) => setInvoiceFieldError(err)}
                 createAccount={createAccount}
                 password={password}
+                earlyCheckinHours={earlyHours}
+                lateCheckoutHours={lateHours}
               />
             </Elements>
           ) : (
@@ -1169,6 +1213,37 @@ export function CheckoutForm({
                     </span>
                     <span className="tabular-nums font-medium">
                       -{welcomeVoucherDiscount} {apartment.currency}
+                    </span>
+                  </div>
+                )}
+                {/* Early/Late check-in extras (FAZA 6, feature 2026-05-27).
+                    Pokazujemy osobne wiersze dla early i late żeby klient
+                    widział breakdown — co dokładnie kupuje. Voucher rabat NIE
+                    obejmuje extras (decyzja 9 spec — wiersz przed Razem).
+                    Cena per godzina liczona przez calculatePrice z lib
+                    (TIER A 50 zł/h ≤6 osób / TIER B 100 zł/h >6 osób) —
+                    dokładny breakdown bez floating point błędów. */}
+                {earlyHours > 0 && (
+                  <div className="flex items-center justify-between text-neutral-700">
+                    <span className="flex items-center gap-2">
+                      <CalendarDays size={14} className="text-neutral-400" />
+                      Wcześniejsze meldowanie ({earlyHours}h)
+                    </span>
+                    <span className="tabular-nums">
+                      +{calculateExtrasPrice(earlyHours, apartment.maxGuests) / 100}{" "}
+                      {apartment.currency}
+                    </span>
+                  </div>
+                )}
+                {lateHours > 0 && (
+                  <div className="flex items-center justify-between text-neutral-700">
+                    <span className="flex items-center gap-2">
+                      <CalendarDays size={14} className="text-neutral-400" />
+                      Późniejsze wymeldowanie ({lateHours}h)
+                    </span>
+                    <span className="tabular-nums">
+                      +{calculateExtrasPrice(lateHours, apartment.maxGuests) / 100}{" "}
+                      {apartment.currency}
                     </span>
                   </div>
                 )}

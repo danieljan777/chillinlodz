@@ -105,6 +105,14 @@ interface UnifiedCheckoutProps {
    */
   createAccount: boolean;
   password: string;
+  /**
+   * Early/Late check-in (Sub-faza FAZA 6 — feature 2026-05-27).
+   * Liczba godzin wcześniejszego/późniejszego meldowania wybrana przez klienta
+   * w `EarlyLateCheckinPicker`. 0 = standard (16:00 / 11:00). Default w parent: 0.
+   * Wartości > 0 są wysyłane w body create-intent (backend doliczy do totalGr).
+   */
+  earlyCheckinHours: number;
+  lateCheckoutHours: number;
 }
 
 /**
@@ -146,6 +154,8 @@ export function UnifiedCheckout({
   onInvoiceValidationError,
   createAccount,
   password,
+  earlyCheckinHours,
+  lateCheckoutHours,
 }: UnifiedCheckoutProps) {
   const stripe = useStripe();
   const elements = useElements();
@@ -237,6 +247,11 @@ export function UnifiedCheckout({
         ...(createAccount
           ? { createAccount: true, password }
           : { createAccount: false }),
+        // Early/Late check-in (FAZA 6) — wysyłamy TYLKO gdy klient wybrał
+        // godziny > 0. Backend (create-intent FAZA 4) waliduje + doliczy
+        // do totalGr + zapisze 6 pól do Stripe metadata (schema v1.2).
+        ...(earlyCheckinHours > 0 ? { earlyCheckinHours } : {}),
+        ...(lateCheckoutHours > 0 ? { lateCheckoutHours } : {}),
       }),
     });
 

@@ -233,6 +233,20 @@ interface BookingConfirmationEmailParams {
   bookingId?: string;
   /** Gdy true, dodajemy banner "TEST MODE" + zmieniamy subject. */
   isTestMode: boolean;
+  /**
+   * Early/Late check-in details (FAZA 8 — feature 2026-05-27).
+   * Opcjonalne — undefined gdy klient nie wybrał extras.
+   * Gdy podane, email pokazuje "Twoje godziny: 13:00 (3h wcześniej, +150 zł)..."
+   * obok standardowych dat pobytu.
+   */
+  earlyLate?: {
+    earlyHours: number;       // 0-3
+    lateHours: number;        // 0-3
+    earlyGr: number;          // groszy
+    lateGr: number;           // groszy
+    actualCheckin: string;    // "HH:MM" (np. "13:00")
+    actualCheckout: string;   // "HH:MM" (np. "14:00")
+  };
 }
 
 const fmtPolishDate = (iso: string): string => {
@@ -285,8 +299,9 @@ export async function sendBookingConfirmationEmail(
         </h1>
         <p style="line-height:1.6;color:#525252;margin:0 0 24px">
           Otrzymaliśmy Twoją płatność i Twoja rezerwacja jest potwierdzona.
-          Najpóźniej dzień przed przyjazdem prześlemy Ci instrukcję check-in
-          (kod do zamka, dokładny adres, dane kontaktowe opiekuna).
+          Instrukcje check-in (kod do zamka, dokładny adres, dane kontaktowe
+          opiekuna) wysyłamy <strong>w dniu przyjazdu po przygotowaniu
+          apartamentu</strong>.
         </p>
 
         <div style="background:#f5f1ec;border-radius:12px;padding:20px;margin:24px 0">
@@ -313,6 +328,21 @@ export async function sendBookingConfirmationEmail(
               <td style="padding:4px 0;color:#737373">Goście</td>
               <td style="padding:4px 0;color:#262626">${p.guests} ${guestsLabel(p.guests)}</td>
             </tr>
+            <tr>
+              <td style="padding:4px 0;color:#737373">Godziny</td>
+              <td style="padding:4px 0;color:#262626">
+                ${p.earlyLate
+                  ? `<strong>${escapeHtml(p.earlyLate.actualCheckin)}</strong>` +
+                    (p.earlyLate.earlyHours > 0
+                      ? ` <span style="color:#737373;font-size:12px">(${p.earlyLate.earlyHours}h wcześniej, +${p.earlyLate.earlyGr / 100} zł)</span>`
+                      : "") +
+                    ` → <strong>${escapeHtml(p.earlyLate.actualCheckout)}</strong>` +
+                    (p.earlyLate.lateHours > 0
+                      ? ` <span style="color:#737373;font-size:12px">(${p.earlyLate.lateHours}h później, +${p.earlyLate.lateGr / 100} zł)</span>`
+                      : "")
+                  : `check-in 16:00 → check-out 11:00`}
+              </td>
+            </tr>
           </table>
           <div style="border-top:1px solid #e5e5e5;margin-top:16px;padding-top:16px;display:flex;justify-content:space-between;align-items:center">
             <span style="font-size:14px;font-weight:600;color:#4a4a4a">Zapłacono</span>
@@ -325,15 +355,17 @@ export async function sendBookingConfirmationEmail(
         </p>
         <ol style="line-height:1.8;color:#525252;margin:0 0 24px;padding-left:20px;font-size:14px">
           <li>W ciągu kilku godzin nasz zespół skontaktuje się z Tobą mailem.</li>
-          <li>Najpóźniej dzień przed przyjazdem prześlemy Ci instrukcję check-in.</li>
+          <li>Instrukcje check-in wyślemy w dniu przyjazdu po przygotowaniu apartamentu.</li>
           <li>W razie pytań możesz odpowiedzieć na tę wiadomość lub zadzwonić: <a href="tel:+48539997995" style="color:#9e8e7e;text-decoration:none">+48 539 997 995</a>.</li>
         </ol>
 
         <hr style="border:none;border-top:1px solid #e5e5e5;margin:32px 0" />
         <p style="font-size:11px;color:#a3a3a3;line-height:1.6;margin:0">
           Numer transakcji: <span style="font-family:monospace">${escapeHtml(p.paymentId)}</span><br>
-          Chill In Łódź sp. z o.o. · NIP 727-289-52-10<br>
-          ul. Piotrkowska, Łódź<br>
+          Chill In Łódź sp. z o.o. · NIP: 727-289-52-10<br>
+          ul. Zygmunta Lorentza 4 lok. 19, 91-083 Łódź<br>
+          tel. <a href="tel:+48539997995" style="color:#9e8e7e">+48 539 997 995</a>
+          · email <a href="mailto:kontakt@chillinlodz.pl" style="color:#9e8e7e">kontakt@chillinlodz.pl</a><br>
           <a href="https://chillinlodz.pl" style="color:#9e8e7e">chillinlodz.pl</a>
         </p>
       </div>
@@ -352,17 +384,30 @@ export async function sendBookingConfirmationEmail(
     p.bookingId ? `Numer rezerwacji: ${p.bookingId}` : "",
     `Apartament: ${p.listingName}`,
     `Termin: ${fmtPolishDate(p.checkin)} → ${fmtPolishDate(p.checkout)} (${nights} ${nightsLabel(nights)})`,
+    p.earlyLate
+      ? `Godziny: ${p.earlyLate.actualCheckin}` +
+        (p.earlyLate.earlyHours > 0
+          ? ` (${p.earlyLate.earlyHours}h wcześniej, +${p.earlyLate.earlyGr / 100} zł)`
+          : "") +
+        ` → ${p.earlyLate.actualCheckout}` +
+        (p.earlyLate.lateHours > 0
+          ? ` (${p.earlyLate.lateHours}h później, +${p.earlyLate.lateGr / 100} zł)`
+          : "")
+      : `Godziny: check-in 16:00 → check-out 11:00`,
     `Goście: ${p.guests} ${guestsLabel(p.guests)}`,
     `Zapłacono: ${p.total} ${p.currency}`,
     "",
     "Co dalej?",
     "1. W ciągu kilku godzin skontaktujemy się z Tobą mailem.",
-    "2. Najpóźniej dzień przed przyjazdem otrzymasz instrukcję check-in.",
+    "2. Instrukcje check-in wyślemy w dniu przyjazdu po przygotowaniu apartamentu.",
     "3. Pytania? Odpowiedz na ten email lub zadzwoń: +48 539 997 995",
     "",
     `Numer transakcji: ${p.paymentId}`,
     "",
-    "Chill In Łódź sp. z o.o. · chillinlodz.pl",
+    "Chill In Łódź sp. z o.o. · NIP: 727-289-52-10",
+    "ul. Zygmunta Lorentza 4 lok. 19, 91-083 Łódź",
+    "tel. +48 539 997 995 · email kontakt@chillinlodz.pl",
+    "chillinlodz.pl",
   ]
     .filter(Boolean)
     .join("\n");
@@ -1280,6 +1325,20 @@ interface BookingAdminEmailParams {
   voucherDiscountPercent?: number;
   /** Opcjonalnie — notatka klienta z formularza rezerwacji (customerNotes). */
   customerNotes?: string;
+  /**
+   * Early/Late check-in details (FAZA 8 — feature 2026-05-27).
+   * Opcjonalne — undefined gdy klient nie wybrał extras.
+   * Gdy podane, admin email pokazuje breakdown: "Wcześniejsze meldowanie: 13:00 (+150 zł)"
+   * dla housekeeping coordination + accounting.
+   */
+  earlyLate?: {
+    earlyHours: number;
+    lateHours: number;
+    earlyGr: number;
+    lateGr: number;
+    actualCheckin: string;    // "HH:MM"
+    actualCheckout: string;
+  };
   /** Stripe PaymentIntent ID `pi_*` — do linka Stripe + cockpit. */
   paymentIntentId: string;
   /** Numer rezerwacji wygenerowany w create-intent (np. CHILL-2026-00042). */
@@ -1445,6 +1504,30 @@ export async function sendBookingAdminEmail(
               <td style="padding:4px 0;color:#737373">Goście / noce</td>
               <td style="padding:4px 0;color:#262626;text-align:right">${p.guests} ${guestsLabel(p.guests)} / ${p.nights} ${nightsLabel(p.nights)}</td>
             </tr>
+            ${p.earlyLate
+              ? `<tr>
+                   <td style="padding:4px 0;color:#737373">⚠ Godziny non-standard</td>
+                   <td style="padding:4px 0;color:#dc6803;text-align:right;font-weight:500">
+                     ${escapeHtml(p.earlyLate.actualCheckin)} → ${escapeHtml(p.earlyLate.actualCheckout)}
+                   </td>
+                 </tr>
+                 ${p.earlyLate.earlyHours > 0
+                   ? `<tr>
+                       <td style="padding:4px 0;color:#737373">&nbsp;&nbsp;Wcześniejsze meldowanie</td>
+                       <td style="padding:4px 0;color:#262626;text-align:right;font-size:12px">
+                         ${p.earlyLate.earlyHours}h przed standard (+${p.earlyLate.earlyGr / 100} zł)
+                       </td>
+                     </tr>`
+                   : ""}
+                 ${p.earlyLate.lateHours > 0
+                   ? `<tr>
+                       <td style="padding:4px 0;color:#737373">&nbsp;&nbsp;Późniejsze wymeldowanie</td>
+                       <td style="padding:4px 0;color:#262626;text-align:right;font-size:12px">
+                         ${p.earlyLate.lateHours}h po standard (+${p.earlyLate.lateGr / 100} zł)
+                       </td>
+                     </tr>`
+                   : ""}`
+              : ""}
             ${voucherRow}
             <tr>
               <td style="padding:8px 0;color:#4a4a4a;font-weight:600;border-top:1px solid #e5e5e5">Zapłacono</td>
@@ -1497,6 +1580,15 @@ export async function sendBookingAdminEmail(
     `Zameldowanie:    ${p.checkin}`,
     `Wymeldowanie:    ${p.checkout}`,
     `Goście / noce:   ${p.guests} ${guestsLabel(p.guests)} / ${p.nights} ${nightsLabel(p.nights)}`,
+    p.earlyLate
+      ? `⚠ GODZINY NON-STANDARD: ${p.earlyLate.actualCheckin} → ${p.earlyLate.actualCheckout}` +
+        (p.earlyLate.earlyHours > 0
+          ? `\n  Wcześniejsze meldowanie: ${p.earlyLate.earlyHours}h przed standard (+${p.earlyLate.earlyGr / 100} zł)`
+          : "") +
+        (p.earlyLate.lateHours > 0
+          ? `\n  Późniejsze wymeldowanie: ${p.earlyLate.lateHours}h po standard (+${p.earlyLate.lateGr / 100} zł)`
+          : "")
+      : "",
     p.voucherCode
       ? `Voucher:         ${p.voucherCode}${p.voucherDiscountPercent ? ` (-${p.voucherDiscountPercent}%)` : ""}`
       : "",

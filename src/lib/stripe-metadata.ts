@@ -22,9 +22,10 @@
  *   Daniela, najpóźniej dzień po pobycie. Ten plik NIE wysyła nic do Fakturownia
  *   ani innego API fakturowego. Walidacja NIP jest blokująca w UI (decyzja D3).
  *
- * @schemaVersion 1.1
- * @lastUpdated 2026-05-13
- * @adr docs/decisions/2026-05-13-metadata-schema-v1.1.md (v1.1 +customerNotes)
+ * @schemaVersion 1.2
+ * @lastUpdated 2026-05-27
+ * @adr docs/decisions/2026-05-27-metadata-schema-v1.2.md (v1.2 +early/late check-in)
+ *      docs/decisions/2026-05-13-metadata-schema-v1.1.md (v1.1 +customerNotes)
  *      docs/decisions/2026-05-12-metadata-schema-v1.0.md (v1.0 baseline)
  */
 
@@ -33,7 +34,20 @@
 // ============================================================================
 
 /** Bieżąca wersja schemy. Bumpować zgodnie z workflow w §7 specyfikacji. */
-export const SCHEMA_VERSION = '1.1' as const;
+export const SCHEMA_VERSION = '1.2' as const;
+
+/**
+ * Early/Late check-in — limity (v1.2).
+ * Cena per godzina zależy od pojemności apartamentu:
+ *   - maxGuests <= 6 → 50 zł/godz (TIER A)
+ *   - maxGuests >  6 → 100 zł/godz (TIER B)
+ * Walidacja tier pricing odbywa się po stronie create-intent (server zna apartmentMaxGuests
+ * z Hostify lub apartments.ts). W schemie egzekwujemy tylko zakres 0-3 godzin.
+ */
+export const EARLY_LATE_LIMITS = {
+  MAX_EARLY_HOURS: 3,
+  MAX_LATE_HOURS: 3,
+} as const;
 
 /** Limity narzucone przez Stripe API na pole `metadata`. */
 export const STRIPE_LIMITS = {
@@ -132,6 +146,16 @@ export interface RawBookingMetadata {
   // 4.8 Zgody i audyt
   termsAcceptedAt: Date | string;       // ISO 8601 z timezone (UTC)
   marketingConsent?: boolean;
+
+  // 4.9 Early/Late check-in (v1.2 — premium add-on chillinlodz)
+  // Wszystkie pola opcjonalne. Default (gdy nie podane) = standardowy check-in 16:00 / check-out 11:00.
+  // Cena per godzina zależy od pojemności apartamentu (TIER A/B) — walidacja w API create-intent.
+  earlyCheckinHours?: number;           // 0-3 (max early 3h przed standard, default 0 = standard)
+  earlyCheckinGr?: number;              // groszy, sanity check: = hours * pricePerHourGr
+  lateCheckoutHours?: number;           // 0-3 (max late 3h po standard, default 0 = standard)
+  lateCheckoutGr?: number;              // groszy
+  actualCheckinTime?: string;           // "HH:MM" — computed (standard 16:00 - earlyCheckinHours)
+  actualCheckoutTime?: string;          // "HH:MM" — computed (standard 11:00 + lateCheckoutHours)
 }
 
 // ============================================================================
@@ -191,6 +215,7 @@ const RE_LANG = /^[a-z]{2}$/;
 const RE_UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const RE_VOUCHER = /^[A-Z0-9_-]{3,50}$/;
 const RE_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const RE_TIME_HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;  // v1.2 — actualCheckin/CheckoutTime
 
 /** Walidacja NIP PL — algorytm checksum z ustawy o NIP. */
 export function isValidNipPl(nip: string): boolean {
@@ -339,8 +364,44 @@ export function toStripeMetadata(raw: RawBookingMetadata): StripeMetadata {
   validateField('discountGr', Number.isInteger(discountGr) && discountGr >= 0, `discountGr musi być integer >= 0`, 'INVALID_RANGE');
   validateField('totalGr', Number.isInteger(raw.totalGr) && raw.totalGr >= 0, `totalGr musi być integer >= 0`, 'INVALID_RANGE');
 
-  const expectedTotal = raw.accommodationPriceGr + cleaningFeeGr + cityTaxGr - discountGr;
-  validateField('totalGr', raw.totalGr === expectedTotal, `totalGr (${raw.totalGr}) ≠ accommodation + cleaning + cityTax - discount (${expectedTotal})`, 'TOTAL_MISMATCH');
+  // ─── 4.9 Early/Late check-in (v1.2) ────────────────────────────────────
+  // Walidacja zakresu godzin + format times + sanity check cen
+  const earlyHours = raw.earlyCheckinHours ?? 0;
+  const lateHours = raw.lateCheckoutHours ?? 0;
+  const earlyGr = raw.earlyCheckinGr ?? 0;
+  const lateGr = raw.lateCheckoutGr ?? 0;
+
+  validateField('earlyCheckinHours', Number.isInteger(earlyHours) && earlyHours >= 0 && earlyHours <= EARLY_LATE_LIMITS.MAX_EARLY_HOURS, `earlyCheckinHours: integer 0-${EARLY_LATE_LIMITS.MAX_EARLY_HOURS} (jest: ${earlyHours})`, 'INVALID_RANGE');
+  validateField('lateCheckoutHours', Number.isInteger(lateHours) && lateHours >= 0 && lateHours <= EARLY_LATE_LIMITS.MAX_LATE_HOURS, `lateCheckoutHours: integer 0-${EARLY_LATE_LIMITS.MAX_LATE_HOURS} (jest: ${lateHours})`, 'INVALID_RANGE');
+  validateField('earlyCheckinGr', Number.isInteger(earlyGr) && earlyGr >= 0, `earlyCheckinGr: integer >= 0 (jest: ${earlyGr})`, 'INVALID_RANGE');
+  validateField('lateCheckoutGr', Number.isInteger(lateGr) && lateGr >= 0, `lateCheckoutGr: integer >= 0 (jest: ${lateGr})`, 'INVALID_RANGE');
+
+  // Sanity check: jeśli hours > 0 to gr > 0 (i odwrotnie)
+  validateField('earlyCheckinGr', (earlyHours === 0) === (earlyGr === 0), `earlyCheckinHours (${earlyHours}) i earlyCheckinGr (${earlyGr}) muszą być oba zero lub oba non-zero`, 'INVALID_RANGE');
+  validateField('lateCheckoutGr', (lateHours === 0) === (lateGr === 0), `lateCheckoutHours (${lateHours}) i lateCheckoutGr (${lateGr}) muszą być oba zero lub oba non-zero`, 'INVALID_RANGE');
+
+  // Edge case: 1 noc + 3h early + 3h late = BLOCKED (Decyzja D11 — wymóg nielogiczny przy 19h nominalnym pobycie)
+  if (raw.nights === 1 && (earlyHours + lateHours) > 3) {
+    throw new MetadataValidationError(
+      `1-nocna rezerwacja nie może mieć łącznie więcej niż 3h extras (jest: ${earlyHours}h early + ${lateHours}h late = ${earlyHours + lateHours}h)`,
+      'earlyCheckinHours+lateCheckoutHours',
+      'INVALID_RANGE',
+    );
+  }
+
+  // actualCheckinTime / actualCheckoutTime — format "HH:MM"
+  if (raw.actualCheckinTime !== undefined) {
+    validateField('actualCheckinTime', RE_TIME_HHMM.test(raw.actualCheckinTime), `actualCheckinTime format HH:MM (jest: ${raw.actualCheckinTime})`, 'INVALID_FORMAT');
+  }
+  if (raw.actualCheckoutTime !== undefined) {
+    validateField('actualCheckoutTime', RE_TIME_HHMM.test(raw.actualCheckoutTime), `actualCheckoutTime format HH:MM (jest: ${raw.actualCheckoutTime})`, 'INVALID_FORMAT');
+  }
+
+  // ─── Total formula z extras (v1.2 modyfikacja) ─────────────────────────
+  // v1.1: total = accommodation + cleaning + cityTax - discount
+  // v1.2: total = accommodation + cleaning + cityTax - discount + earlyCheckinGr + lateCheckoutGr
+  const expectedTotal = raw.accommodationPriceGr + cleaningFeeGr + cityTaxGr - discountGr + earlyGr + lateGr;
+  validateField('totalGr', raw.totalGr === expectedTotal, `totalGr (${raw.totalGr}) ≠ accommodation + cleaning + cityTax - discount + earlyCheckinGr + lateCheckoutGr (${expectedTotal})`, 'TOTAL_MISMATCH');
 
   // Voucher
   if (raw.voucherCode !== undefined) {
@@ -427,6 +488,16 @@ export function toStripeMetadata(raw: RawBookingMetadata): StripeMetadata {
   set(out, 'termsAcceptedAt', termsAcceptedAt);
   setOpt(out, 'marketingConsent', raw.marketingConsent !== undefined ? (raw.marketingConsent ? 'true' : 'false') : undefined);
 
+  // ─── 4.9 Early/Late check-in payload (v1.2) ───────────────────────────
+  // Wszystkie 6 pól optional — zapisujemy tylko gdy non-zero / non-empty.
+  // Webhook handler odczyta je przez fromStripeMetadata.
+  setOpt(out, 'earlyCheckinHours', earlyHours > 0 ? String(earlyHours) : undefined);
+  setOpt(out, 'earlyCheckinGr', earlyGr > 0 ? String(earlyGr) : undefined);
+  setOpt(out, 'lateCheckoutHours', lateHours > 0 ? String(lateHours) : undefined);
+  setOpt(out, 'lateCheckoutGr', lateGr > 0 ? String(lateGr) : undefined);
+  setOpt(out, 'actualCheckinTime', raw.actualCheckinTime);
+  setOpt(out, 'actualCheckoutTime', raw.actualCheckoutTime);
+
   // Krok 4: globalne limity Stripe
   enforceStripeLimits(out);
 
@@ -497,6 +568,15 @@ export function fromStripeMetadata(meta: StripeMetadata): RawBookingMetadata {
 
     termsAcceptedAt: meta.termsAcceptedAt,
     marketingConsent: meta.marketingConsent === 'true' ? true : meta.marketingConsent === 'false' ? false : undefined,
+
+    // ─── 4.9 Early/Late check-in (v1.2) ──────────────────────────────────
+    // Pola optional — jeśli brakuje w metadata, zwracamy undefined (webhook traktuje jak 0 / standard time).
+    earlyCheckinHours: meta.earlyCheckinHours ? parseInt(meta.earlyCheckinHours, 10) : undefined,
+    earlyCheckinGr: meta.earlyCheckinGr ? parseInt(meta.earlyCheckinGr, 10) : undefined,
+    lateCheckoutHours: meta.lateCheckoutHours ? parseInt(meta.lateCheckoutHours, 10) : undefined,
+    lateCheckoutGr: meta.lateCheckoutGr ? parseInt(meta.lateCheckoutGr, 10) : undefined,
+    actualCheckinTime: meta.actualCheckinTime,
+    actualCheckoutTime: meta.actualCheckoutTime,
   };
 }
 

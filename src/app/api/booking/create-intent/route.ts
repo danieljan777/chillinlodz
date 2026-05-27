@@ -12,6 +12,12 @@ import {
 } from "../../../../lib/stripe-metadata";
 import { nextBookingId } from "../../../../lib/booking-id";
 import { insertLegacyMeta } from "../../../../lib/bookings-legacy-meta";
+import {
+  validateEarlyLate,
+  calculateExtras,
+  EarlyLateValidationError,
+} from "../../../../lib/early-late-checkin";
+import { getListingBySlug, isAvailable } from "../../../../lib/hostify";
 
 /** Walidacja format email — identyczna jak w /api/auth/register dla spójności. */
 const isValidEmail = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
@@ -63,6 +69,15 @@ interface IntentRequestBody {
   // Hasło NIE trafia do Stripe metadata — hash zostaje tylko w lokalnej DB.
   createAccount?: boolean;
   password?: string;
+
+  // ── Early/Late check-in (Sub-faza Early/Late FAZA 4) ────────────
+  // Optional — frontend wysyła gdy klient wybrał wcześniejsze meldowanie
+  // lub późniejsze wymeldowanie w `EarlyLateCheckinPicker.tsx` (FAZA 5).
+  // Walidacja: zakres 0-3, edge case 1-noc + 6h blocked, server-side re-check
+  // Hostify availability (defense in depth — frontend mógł być stale).
+  // Wartości undefined / 0 = standardowe godziny (check-in 16:00 / check-out 11:00).
+  earlyCheckinHours?: number;             // 0-3
+  lateCheckoutHours?: number;             // 0-3
 }
 
 /**
@@ -287,6 +302,126 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // ── Early/Late check-in compute + walidacja (Sub-faza FAZA 4) ────
+  // Walidacja zakresu godzin, edge case 1-noc + 6h+, server-side re-check
+  // Hostify (defense in depth). Wynik: extrasGr + actualCheckinTime + actualCheckoutTime.
+  const earlyHours = body.earlyCheckinHours ?? 0;
+  const lateHours = body.lateCheckoutHours ?? 0;
+  const nights = calcNights(body.checkin, body.checkout);
+
+  let extrasGr = 0;
+  let earlyCheckinGr = 0;
+  let lateCheckoutGr = 0;
+  let actualCheckinTime: string | undefined;
+  let actualCheckoutTime: string | undefined;
+
+  if (earlyHours > 0 || lateHours > 0) {
+    // 1. Walidacja zakresu + edge case D12 (1-noc + 6h+ = blocked)
+    try {
+      validateEarlyLate(earlyHours, lateHours, nights);
+    } catch (e) {
+      if (e instanceof EarlyLateValidationError) {
+        console.warn(
+          `[create-intent] early/late validation failed: [${e.code}] ${e.message}`
+        );
+        return NextResponse.json(
+          { error: e.message, code: e.code },
+          { status: 400 },
+        );
+      }
+      throw e;
+    }
+
+    // 2. Fetch apartament dla TIER pricing (maxGuests → A: 50zł/h vs B: 100zł/h)
+    let apartment;
+    try {
+      apartment = await getListingBySlug(body.apartment_slug);
+    } catch (e) {
+      console.error("[create-intent] getListingBySlug failed:", e);
+      return NextResponse.json(
+        { error: "Błąd komunikacji z Hostify (apartament). Spróbuj ponownie." },
+        { status: 503 },
+      );
+    }
+    if (!apartment) {
+      return NextResponse.json(
+        { error: `Apartament "${body.apartment_slug}" nie istnieje` },
+        { status: 404 },
+      );
+    }
+
+    // 3. Compute extras (TIER A/B logic)
+    const extras = calculateExtras(earlyHours, lateHours, apartment.maxGuests);
+    earlyCheckinGr = extras.earlyGr;
+    lateCheckoutGr = extras.lateGr;
+    extrasGr = extras.totalExtrasGr;
+    actualCheckinTime = extras.actualTimes.checkin;
+    actualCheckoutTime = extras.actualTimes.checkout;
+
+    // 4. Server-side re-check Hostify availability (defense in depth)
+    //    Klient mógł mieć stale frontend / ktoś inny zabookował sąsiednią noc
+    //    w międzyczasie. Sprawdzamy ponownie żeby uniknąć konfliktu housekeeping.
+    //    Logika identyczna jak w /api/booking/check-early-late (FAZA 3):
+    //    early > 0 wymaga że poprzednia noc jest WOLNA, late > 0 wymaga że następna jest WOLNA.
+    const prevNightStart = addDaysISO(body.checkin, -1);
+    const nextNightEnd = addDaysISO(body.checkout, +1);
+    try {
+      if (earlyHours > 0) {
+        const prevAvail = await isAvailable(
+          apartment.id,
+          prevNightStart,
+          body.checkin,
+        );
+        if (!prevAvail) {
+          return NextResponse.json(
+            {
+              error:
+                "Wcześniejsze meldowanie niedostępne — poprzednia noc jest sprzedana. Wybierz standardowy check-in 16:00.",
+              code: "EARLY_NOT_AVAILABLE",
+            },
+            { status: 409 },
+          );
+        }
+      }
+      if (lateHours > 0) {
+        const nextAvail = await isAvailable(
+          apartment.id,
+          body.checkout,
+          nextNightEnd,
+        );
+        if (!nextAvail) {
+          return NextResponse.json(
+            {
+              error:
+                "Późniejsze wymeldowanie niedostępne — następna noc jest sprzedana. Wybierz standardowy check-out 11:00.",
+              code: "LATE_NOT_AVAILABLE",
+            },
+            { status: 409 },
+          );
+        }
+      }
+    } catch (e) {
+      console.error("[create-intent] Hostify availability re-check failed:", e);
+      // Defensywnie: gdy Hostify pada, blokujemy żeby nie zrobić overbookingu
+      // housekeeping. Klient widzi błąd zamiast paymentu który mógłby się
+      // skończyć konfliktem.
+      return NextResponse.json(
+        {
+          error:
+            "Tymczasowy problem z weryfikacją dostępności. Spróbuj ponownie za chwilę.",
+          code: "HOSTIFY_RECHECK_FAILED",
+        },
+        { status: 503 },
+      );
+    }
+
+    console.log(
+      `[create-intent] early/late: ${earlyHours}h early + ${lateHours}h late, ` +
+        `tier=${extras.tier}, extras=${extrasGr / 100} PLN, ` +
+        `actual ${actualCheckinTime} → ${actualCheckoutTime}`,
+    );
+  }
+
   // ── #52 LIVE switch test override ─────────────────────────────────
   //
   // ENV `STRIPE_LIVE_TEST_PRICE_PLN` (np. "2") nadpisuje totalGr na podaną
@@ -311,7 +446,8 @@ export async function POST(req: NextRequest) {
   //
   // Po zakończeniu switch'a TEST→LIVE ten kod można zostawić — nieaktywny
   // bez env. Albo usunąć w cleanup'ie. Decyzja na potem.
-  let totalGr = accommodationGr + cleaningFeeGr - discountGr;
+  let totalGr =
+    accommodationGr + cleaningFeeGr - discountGr + extrasGr;
   const overrideRaw = process.env.STRIPE_LIVE_TEST_PRICE_PLN;
   if (overrideRaw) {
     const overridePln = Number(overrideRaw);
@@ -324,15 +460,19 @@ export async function POST(req: NextRequest) {
       );
       // Override TOTAL + spójne pola żeby walidator `toStripeMetadata`
       // (TOTAL_MISMATCH check) zaakceptował metadata. Inaczej:
-      //   "totalGr (200) ≠ accommodation + cleaning + cityTax - discount (50000)"
-      // Stosujemy najprostszy układ: cała kwota jako accommodation, reszta 0.
+      //   "totalGr (200) ≠ accommodation + cleaning + cityTax - discount + extras (50000)"
+      // Stosujemy najprostszy układ: cała kwota jako accommodation, reszta 0
+      // (early/late extras też wyzerowane — 2 zł flat).
       totalGr = overrideGr;
       accommodationGr = overrideGr;
       cleaningFeeGr = 0;
       discountGr = 0;
-      // UWAGA: voucherCode i voucherPercent zostają w metadata — jeśli user
-      // był zalogowany z welcome voucher, audit trail się zachowuje. Tylko
-      // CHARGE jest zoverridden do 2 zł, nie sama logika voucher consume.
+      extrasGr = 0;
+      earlyCheckinGr = 0;
+      lateCheckoutGr = 0;
+      // UWAGA: voucherCode + voucherPercent + earlyHours + lateHours zostają
+      // w metadata — audit trail się zachowuje (klient wybrał early/late,
+      // tylko CHARGE jest zoverridden do 2 zł).
     } else {
       console.error(
         `[create-intent] STRIPE_LIVE_TEST_PRICE_PLN=${overrideRaw} jest niepoprawne ` +
@@ -353,7 +493,7 @@ export async function POST(req: NextRequest) {
     apartmentName: body.listing_name ?? `Apartament ${body.listing_id}`,
     checkin: body.checkin,
     checkout: body.checkout,
-    nights: calcNights(body.checkin, body.checkout),
+    nights,  // computed wcześniej w bloku early/late dla walidacji edge case D12
     guests: body.guests,
     customerName: `${body.guest.firstName} ${body.guest.lastName}`.trim(),
     customerEmail: body.guest.email,
@@ -389,6 +529,20 @@ export async function POST(req: NextRequest) {
     invoiceCity: body.invoice?.invoiceCity,
     invoiceCountry: body.invoice?.invoiceCountry,
     termsAcceptedAt: body.terms_accepted_at,
+
+    // ── Early/Late check-in (canonical schema v1.2, sekcja 4.9) ─────
+    // Wszystkie 6 pól optional — zero / undefined gdy klient nie wybrał extras.
+    // Walidator `toStripeMetadata`:
+    //   - Range check (0-3)
+    //   - Sanity: hours == 0 ⇔ gr == 0
+    //   - Edge case D12: 1-noc + 6h+ → block (już złapane wcześniej w validateEarlyLate)
+    //   - totalGr formula z extras: total = acc + cleaning + cityTax - discount + earlyGr + lateGr
+    earlyCheckinHours: earlyHours > 0 ? earlyHours : undefined,
+    earlyCheckinGr: earlyCheckinGr > 0 ? earlyCheckinGr : undefined,
+    lateCheckoutHours: lateHours > 0 ? lateHours : undefined,
+    lateCheckoutGr: lateCheckoutGr > 0 ? lateCheckoutGr : undefined,
+    actualCheckinTime,
+    actualCheckoutTime,
   };
 
   let metadata: Record<string, string>;
@@ -484,4 +638,18 @@ function normalizeToE164(phone: string): string {
   // domyślną gałąź, walidator schematu zgłasza INVALID_PHONE z konkretnym kodem.
   if (stripped.startsWith("48") && stripped.length === 11) return `+${stripped}`;
   return `+48${stripped}`;
+}
+
+/**
+ * Helper — przesuwa datę YYYY-MM-DD o N dni (dodatnio / ujemnie).
+ * Używane w server-side re-check Hostify availability dla sąsiednich nocy.
+ *
+ * @example
+ *   addDaysISO("2026-06-10", -1)  // → "2026-06-09" (poprzedni dzień)
+ *   addDaysISO("2026-06-10", +1)  // → "2026-06-11" (następny dzień)
+ */
+function addDaysISO(dateStr: string, days: number): string {
+  const d = new Date(dateStr + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
 }

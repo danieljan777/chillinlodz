@@ -83,6 +83,14 @@ export function AvailabilityCalendar({
         showOutsideDays={false}
         captionLayout="label"
         components={{ DayButton }}
+        // Fix UX 2026-05-27 (Daniel feedback): kalendarz INITIAL ustawia widoczny miesiąc
+        // na miesiąc z zaznaczonej daty check-in (np. klient przyszedł z URL
+        // ?checkin=2026-09-07 → kalendarz od razu pokazuje wrzesień, nie maj).
+        // Bez tego DayPicker domyślnie pokazuje aktualny miesiąc i klient
+        // musi ręcznie przewijać żeby zobaczyć swoje wybrane dni.
+        // `defaultMonth` (uncontrolled) — user może swobodnie przewijać po mount
+        // bez "skakania" kalendarza na zmianę zaznaczenia.
+        defaultMonth={range?.from}
       />
       {loading && (
         <p className="text-center text-xs text-neutral-400 mt-2">

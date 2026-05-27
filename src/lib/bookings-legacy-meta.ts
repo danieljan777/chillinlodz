@@ -71,3 +71,100 @@ export function getLegacyMetaByBookingId(bookingId: string): LegacyMetaRecord | 
     originalAccommodationGr: row.original_accommodation_gr,
   };
 }
+
+// ============================================================================
+// Early/Late check-in (FAZA 7, feature 2026-05-27)
+// ============================================================================
+
+/**
+ * Rekord danych Early/Late check-in dla rezerwacji.
+ * Wszystkie pola wymagane (caller ma dane z Stripe metadata po fromStripeMetadata).
+ */
+export interface EarlyLateMetaRecord {
+  bookingId: string;
+  paymentIntentId: string;
+  earlyHours: number;          // 0-3
+  lateHours: number;           // 0-3
+  earlyGr: number;             // groszy, suma za early
+  lateGr: number;              // groszy, suma za late
+  actualCheckin: string | null;  // "HH:MM" lub null = standard 16:00
+  actualCheckout: string | null; // "HH:MM" lub null = standard 11:00
+}
+
+/**
+ * UPSERT — wstaw early/late jeśli nie istnieje rekord dla bookingId,
+ * inaczej zaktualizuj.
+ *
+ * Wywoływane przez webhook handler po payment_intent.succeeded.
+ * Bezpieczne w obecności Stripe retry (idempotent przez `ON CONFLICT`).
+ *
+ * Pozwala na 2 scenariusze:
+ *   A) Rezerwacja z voucherem + early/late: create-intent już INSERT z voucher fields,
+ *      webhook potem UPDATE early/late fields.
+ *   B) Rezerwacja bez vouchera + early/late: webhook INSERT z early/late + zero
+ *      voucher fields.
+ *
+ * Stripe może wysłać webhook 2x (timeout retry). Dzięki ON CONFLICT — drugi
+ * call upsertuje te same wartości, bez błędów ani duplikatów.
+ */
+export function upsertEarlyLateMeta(rec: EarlyLateMetaRecord): void {
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO bookings_legacy_meta
+      (booking_id, payment_intent_id, early_hours, late_hours,
+       early_gr, late_gr, actual_checkin, actual_checkout, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(booking_id) DO UPDATE SET
+      payment_intent_id = excluded.payment_intent_id,
+      early_hours       = excluded.early_hours,
+      late_hours        = excluded.late_hours,
+      early_gr          = excluded.early_gr,
+      late_gr           = excluded.late_gr,
+      actual_checkin    = excluded.actual_checkin,
+      actual_checkout   = excluded.actual_checkout
+  `).run(
+    rec.bookingId,
+    rec.paymentIntentId,
+    rec.earlyHours,
+    rec.lateHours,
+    rec.earlyGr,
+    rec.lateGr,
+    rec.actualCheckin,
+    rec.actualCheckout,
+    Date.now(),
+  );
+}
+
+/**
+ * Odczyt Early/Late metadata po bookingId (cockpit display, refund logic).
+ */
+export function getEarlyLateMetaByBookingId(
+  bookingId: string,
+): EarlyLateMetaRecord | null {
+  const db = getDb();
+  const row = db.prepare(`
+    SELECT booking_id, payment_intent_id, early_hours, late_hours,
+           early_gr, late_gr, actual_checkin, actual_checkout
+    FROM bookings_legacy_meta WHERE booking_id = ?
+  `).get(bookingId) as {
+    booking_id: string;
+    payment_intent_id: string;
+    early_hours: number | null;
+    late_hours: number | null;
+    early_gr: number | null;
+    late_gr: number | null;
+    actual_checkin: string | null;
+    actual_checkout: string | null;
+  } | undefined;
+  if (!row) return null;
+  return {
+    bookingId: row.booking_id,
+    paymentIntentId: row.payment_intent_id,
+    earlyHours: row.early_hours ?? 0,
+    lateHours: row.late_hours ?? 0,
+    earlyGr: row.early_gr ?? 0,
+    lateGr: row.late_gr ?? 0,
+    actualCheckin: row.actual_checkin,
+    actualCheckout: row.actual_checkout,
+  };
+}
