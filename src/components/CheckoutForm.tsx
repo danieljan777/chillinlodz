@@ -1058,10 +1058,9 @@ export function CheckoutForm({
                 // Min. 50 grosze (Stripe minimum).
                 amount: Math.max(50, Math.round(total * 100)),
                 currency: apartment.currency.toLowerCase(),
-                // Explicit lista metod (2026-05-27) — MUSI matchować
-                // `payment_method_types` w create-intent. Wymusza BLIK obok karty.
-                // Wallets (Apple/Google Pay/Link) handled przez ExpressCheckoutElement.
-                paymentMethodTypes: ["card", "blik"],
+                // paymentMethodTypes USUNIĘTY 2026-05-27 — automatic detection
+                // (musi matchować z `automatic_payment_methods` w create-intent).
+                // BLIK pojawi się sam gdy Stripe Support ustawi MCC dla konta.
                 appearance: {
                   theme: "stripe",
                   variables: {
