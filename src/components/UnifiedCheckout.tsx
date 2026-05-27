@@ -386,18 +386,19 @@ export function UnifiedCheckout({
         </div>
       </div>
 
-      {/* Standard PaymentElement (karta + ewentualnie BLIK po aktywacji business_profile.mcc).
-          BLIK obecnie wymaga ticket do Stripe Support — gdy MCC=7011 zostanie ustawiony
-          dla konta acct_1TWBwaBms03Oe2kS, BLIK pojawi się automatycznie (automatic_payment_methods).
-          P24 wyłączone w Dashboard (branża accommodation niewspierana w PL).
+      {/* Standard PaymentElement (karta + BLIK aktywne 2026-05-28 po Stripe Support).
+          MCC=7011 (Hotels) + blik_payments capability active dla konta acct_1TWBwaBms03Oe2kS.
+          P24 niemożliwe — restrykcja P24 dla branży accommodation/short-term rental.
+          BLIK pierwszy w kolejności — preferowane dla polskich klientów (~70% trafficu chillin).
 
           defaultValues.billingDetails.address.country = "PL":
           Sygnał dla Stripe że klient z Polski. Pomaga przy detekcji polskich
-          metod (BLIK gdy aktywny, Link itd.). Plus przyspiesza ładowanie bo
-          Stripe nie czeka na browser geo detection. */}
+          metod (BLIK). Plus przyspiesza ładowanie bo Stripe nie czeka na
+          browser geo detection (szczególnie ważne na localhost dev). */}
       <PaymentElement
         options={{
           layout: { type: "tabs", defaultCollapsed: false },
+          paymentMethodOrder: ["blik", "card"],
           defaultValues: {
             billingDetails: {
               address: {

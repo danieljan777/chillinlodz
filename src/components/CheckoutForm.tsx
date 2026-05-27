@@ -1058,9 +1058,9 @@ export function CheckoutForm({
                 // Min. 50 grosze (Stripe minimum).
                 amount: Math.max(50, Math.round(total * 100)),
                 currency: apartment.currency.toLowerCase(),
-                // paymentMethodTypes USUNIĘTY 2026-05-27 — automatic detection
-                // (musi matchować z `automatic_payment_methods` w create-intent).
-                // BLIK pojawi się sam gdy Stripe Support ustawi MCC dla konta.
+                // Explicit (2026-05-28 po Stripe Support): MCC=7011 OK, BLIK active.
+                // MUSI matchować z `payment_method_types` w create-intent.
+                paymentMethodTypes: ["card", "blik"],
                 appearance: {
                   theme: "stripe",
                   variables: {
