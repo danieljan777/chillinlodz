@@ -763,6 +763,13 @@ interface HostifyReviewsResponse {
      *  apartment that's actually visible on the public site. */
     parent_listing_id?: number | null;
     integration_id: number;
+    /** Reservation ID, used to filter out reviews from CANCELLED reservations
+     *  — Booking doesn't show them publicly but Hostify keeps them in API
+     *  as administrative records. Without this filter the aggregated rating
+     *  diverges from what guests see on Booking.com (potwierdzone 2026-05-29
+     *  na przykładzie Wólczańska 222: 3 reviews u nas → 2 na Booking,
+     *  trzecia była z anulowanej rezerwacji 701557886 rating=1). */
+    reservation_id?: number | null;
     rating: number; // BCom: 1-10 scale, Airbnb: 1-5 scale
     // Faktyczne nazwy pól w Hostify API (zweryfikowane przez debug endpoint).
     /** Główny tekst recenzji (BCom: pozytywny komentarz). */
@@ -836,6 +843,81 @@ type BcomRatingEntry = [
  *   - dodatkowo dla `reviews[]`: text musi być niepusty (skip ratings
  *     bez komentarza, te są bezwartościowe wizualnie)
  */
+/**
+ * Hostify /reservations endpoint response — minimum fields needed for status check.
+ */
+interface HostifyReservationsResponse {
+  success?: boolean;
+  reservations?: {
+    id: number;
+    status?: string | null;
+  }[];
+}
+
+/**
+ * Pobiera Set<reservationId> dla wszystkich rezerwacji o status === 'cancelled'.
+ *
+ * Paginowane do 10 stron × 200 = 2000 rezerwacji (typowy dataset chillinlodz to
+ * ~500-1000). Używane jako filtr w fetchAllBcomRatings żeby pominąć recenzje
+ * z anulowanych rezerwacji (Booking.com nie pokazuje ich publicznie).
+ *
+ * Cache — wrapper unstable_cache poniżej (5 min revalidate, jak inne Hostify cache).
+ * W przypadku błędu API zwracamy pusty Set (graceful degradation — agregacja
+ * po prostu uwzględni wszystkie reviews, jak poprzednio).
+ */
+async function _fetchCancelledReservationIdsUncached(): Promise<Set<number>> {
+  const cancelled = new Set<number>();
+  try {
+    let page = 1;
+    // UWAGA: Hostify ignoruje per_page > 100 (zweryfikowane 2026-05-29 —
+    // request z per_page=200 zwraca i tak 100). Plus query `status=cancelled`
+    // jest ignorowany, więc musimy filtrować lokalnie.
+    const PER_PAGE = 100;
+    // 40 × 100 = 4000 — typowy dataset chillinlodz to ~3030 (2026-05-29),
+    // bufor 33% dla wzrostu w kolejnych miesiącach.
+    const MAX_PAGES = 40;
+    let totalSeen = 0;
+    while (page <= MAX_PAGES) {
+      const data = await hostifyGet<HostifyReservationsResponse>(
+        `/reservations?per_page=${PER_PAGE}&page=${page}`
+      );
+      const reservations = data.reservations || [];
+      totalSeen += reservations.length;
+      for (const r of reservations) {
+        if (typeof r.id === "number" && r.status === "cancelled") {
+          cancelled.add(r.id);
+        }
+      }
+      if (reservations.length < PER_PAGE) break;
+      page += 1;
+    }
+    console.log(
+      `[hostify] Found ${cancelled.size} cancelled reservations ` +
+        `(scanned ${totalSeen} reservations across ${page} pages)`
+    );
+  } catch (e) {
+    console.warn(
+      "[hostify] fetchCancelledReservationIds failed — returning empty set:",
+      e
+    );
+  }
+  return cancelled;
+}
+
+const _fetchCancelledReservationIdsCached = unstable_cache(
+  async (): Promise<number[]> => {
+    const set = await _fetchCancelledReservationIdsUncached();
+    return Array.from(set);
+  },
+  ["hostify-cancelled-reservations-v1"],
+  { revalidate: 300 } // 5 min — same as other Hostify caches
+);
+
+async function fetchCancelledReservationIds(): Promise<Set<number>> {
+  const arr = await _fetchCancelledReservationIdsCached();
+  return new Set(arr);
+}
+
 async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
   const result = new Map<
     number,
@@ -855,6 +937,7 @@ async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
       rating: number;
       text: string;
       guestId: number | null;
+      reservationId: number | null;
       date: string;
     }[] = [];
     let page = 1;
@@ -895,6 +978,10 @@ async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
             typeof r.guest_id === "number" && r.guest_id > 0
               ? r.guest_id
               : null,
+          reservationId:
+            typeof r.reservation_id === "number" && r.reservation_id > 0
+              ? r.reservation_id
+              : null,
           date: dateRaw,
         });
       }
@@ -906,6 +993,26 @@ async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
     // W Hostify recenzje nie zawierają nazwy — tylko numeryczny guest_id.
     // Pobieramy wszystkich gości naraz (cache'owane), budujemy mapę.
     const guestNames = await fetchGuestNames();
+
+    // Step 1.7 — fetch reservation statuses dla filtra cancelled (FIX 2026-05-29).
+    // Booking.com NIE pokazuje publicznie reviews z anulowanych rezerwacji,
+    // ale Hostify API zwraca je jako rekord administracyjny. Bez tego filtra
+    // nasza średnia rozjeżdża się z publiczną na Booking (potwierdzone na
+    // przykładzie Wólczańska 222: 3 reviews u nas → 2 na Booking, trzecia
+    // była z reservation 701557886 ze status=cancelled, rating=1 "Uwaga
+    // płacicie a nie macie noclegu").
+    //
+    // Pobieramy wszystkie rezerwacje paginowane (typowo 2-3 calls × 200) i
+    // budujemy Map<reservationId, status>. Cache 5min razem z resztą agregacji.
+    const cancelledReservationIds = await fetchCancelledReservationIds();
+    const cancelledCount = allReviews.filter(
+      (r) => r.reservationId !== null && cancelledReservationIds.has(r.reservationId)
+    ).length;
+    if (cancelledCount > 0) {
+      console.log(
+        `[hostify] Filtering out ${cancelledCount} BCom reviews from cancelled reservations`
+      );
+    }
 
     // Step 2 — auto-detect BCom integrations: max rating > 5 ⇒ BCom (1-10 scale).
     const maxByIntegration = new Map<number, number>();
@@ -927,9 +1034,16 @@ async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
     // BCom reviews against child units (e.g. 700038900) but our public site
     // shows only parents (e.g. 700039034 "Piotrkowska Mainstreet & Secure").
     // If parent_listing_id is missing, fall back to listing_id.
+    // FIX 2026-05-29: pomijamy reviews z cancelled reservations żeby zgadzać
+    // się z publiczną średnią Booking.com.
     const sumsByListing = new Map<number, { sum: number; count: number }>();
     for (const r of allReviews) {
       if (!bcomIntegrations.has(r.integration_id)) continue;
+      if (
+        r.reservationId !== null &&
+        cancelledReservationIds.has(r.reservationId)
+      )
+        continue;
       const targetId = r.parent_listing_id ?? r.listing_id;
       const cur = sumsByListing.get(targetId) || { sum: 0, count: 0 };
       cur.sum += r.rating;
@@ -938,11 +1052,17 @@ async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
     }
 
     // Step 4a — agreguj recenzje z tekstem per parent listing.
-    // Ten sam parent_listing_id rollup co w sumsByListing, plus filtr text != "".
+    // Ten sam parent_listing_id rollup co w sumsByListing, plus filtr text != ""
+    // + filtr cancelled reservations (FIX 2026-05-29).
     const reviewsByListing = new Map<number, BcomReview[]>();
     for (const r of allReviews) {
       if (!bcomIntegrations.has(r.integration_id)) continue;
       if (!r.text) continue; // pomijamy "samo gwiazdki"
+      if (
+        r.reservationId !== null &&
+        cancelledReservationIds.has(r.reservationId)
+      )
+        continue;
       const targetId = r.parent_listing_id ?? r.listing_id;
       const list = reviewsByListing.get(targetId) || [];
       // Nazwa gościa — z mapy guest_id → first_name (osobny endpoint).
@@ -993,7 +1113,7 @@ async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
  */
 const _fetchAllBcomRatingsCached = unstable_cache(
   _fetchAllBcomRatingsUncached,
-  ["hostify-bcom-ratings-v1"],
+  ["hostify-bcom-ratings-v2-cancelled-filter"], // v2: 2026-05-29 dodany filtr cancelled reservations
   { revalidate: 300 } // 5 min — same as our other Hostify cache windows
 );
 
