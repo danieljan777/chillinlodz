@@ -202,8 +202,16 @@ export function EmbeddedCheckoutPanel({
       {/* Embedded Stripe Checkout iframe.
           Renderuje się w div automatycznie. Wysokość auto-adjust przez Stripe.
           Po sukcesie Stripe robi redirect (return_url ustawiony w sesji),
-          więc NIE potrzebujemy własnego onComplete handler. */}
-      <div className={fetchInProgress ? "min-h-0" : ""}>
+          więc NIE potrzebujemy własnego onComplete handler.
+
+          UWAGA STYLOWANIE: kolory/fonty Embedded Checkout konfiguruje się
+          po stronie Stripe Dashboard → Settings → Branding (theme: Light,
+          brand color: #4a4a4a). NIE w kodzie — Stripe ma osobne API niż
+          PaymentElement i nie wspiera `appearance` w options.
+
+          pb-12 (3rem padding bottom) — odstęp pod iframem żeby formularz
+          nie kończył się na samym dole strony. Daniel UX feedback 2026-05-28. */}
+      <div className={`pb-12 ${fetchInProgress ? "min-h-0" : ""}`}>
         <EmbeddedCheckoutProvider
           stripe={stripePromise}
           options={{ fetchClientSecret }}
