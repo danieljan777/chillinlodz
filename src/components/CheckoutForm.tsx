@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import Image from "next/image";
 import {
   CalendarDays,
@@ -221,6 +221,11 @@ export function CheckoutForm({
   // a stara expiruje sama po 30 min.
   const [step, setStep] = useState<"details" | "payment">("details");
   const [stepError, setStepError] = useState<string | null>(null);
+
+  // Ref do sekcji Płatność — używany w handleProceedToPayment do scroll po
+  // przejściu STEP 1 → STEP 2. Klient powinien zobaczyć Embedded Stripe Checkout
+  // od razu pod nagłówkiem "Płatność", a nie być przeniesiony na samą górę strony.
+  const paymentSectionRef = useRef<HTMLElement>(null);
 
   const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
   const [calendarLoading, setCalendarLoading] = useState(true);
@@ -531,9 +536,18 @@ export function CheckoutForm({
     // EmbeddedCheckoutPanel zostanie zmountowany w STEP 2 i wywoła
     // fetchClientSecret → POST do /api/booking/create-checkout-session.
     setStep("payment");
-    // Scroll do góry żeby klient widział Embedded Checkout od razu (na mobile
-    // szczególnie ważne — formularz mógł być długi).
-    setTimeout(() => window.scrollTo({ top: 0, behavior: "smooth" }), 50);
+
+    // Scroll do sekcji Płatność (NIE na samą górę strony) żeby klient widział
+    // Embedded Stripe Checkout od razu pod nagłówkiem "Płatność". Bez tego klient
+    // ląduje na górze strony i musi sam scrollować w dół.
+    // setTimeout 100ms żeby React zdążył zmountować sekcję ze step='payment'
+    // i ref.current było już ustawione przed scroll.
+    setTimeout(() => {
+      paymentSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }, 100);
   };
 
   return (
@@ -1093,8 +1107,12 @@ export function CheckoutForm({
               STEP 1 ('details'): przycisk "Przejdź do płatności" + walidacja
               STEP 2 ('payment'): Embedded Stripe Checkout iframe (karta + BLIK + wallets)
             Cała sekcja zawsze widoczna (sidebar pricing jest stały),
-            renderuje conditional content na podstawie `step`. */}
-        <section className="rounded-2xl bg-white border border-neutral-200 p-6">
+            renderuje conditional content na podstawie `step`.
+            Ref użyty w handleProceedToPayment — scroll do tej sekcji po STEP 1→2. */}
+        <section
+          ref={paymentSectionRef}
+          className="rounded-2xl bg-white border border-neutral-200 p-6 scroll-mt-24"
+        >
           <h2 className="text-xl font-medium text-brand-dark mb-3">
             Płatność
           </h2>
