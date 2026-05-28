@@ -2,8 +2,6 @@
 
 import { useState, useEffect, useMemo } from "react";
 import Image from "next/image";
-import { Elements } from "@stripe/react-stripe-js";
-import { loadStripe, type Stripe } from "@stripe/stripe-js";
 import {
   CalendarDays,
   Users,
@@ -15,8 +13,12 @@ import {
   AlertTriangle,
   FileText,
   ChevronDown,
+  ArrowRight,
 } from "lucide-react";
-import { UnifiedCheckout } from "../components/UnifiedCheckout";
+import {
+  EmbeddedCheckoutPanel,
+  type CreateCheckoutSessionBody,
+} from "../components/EmbeddedCheckoutPanel";
 import { EarlyLateCheckinPicker } from "../components/EarlyLateCheckinPicker";
 import { calculatePrice as calculateExtrasPrice } from "../lib/early-late-checkin";
 import type { Listing } from "../lib/hostify";
@@ -27,8 +29,8 @@ import { ISO_COUNTRY_CODES } from "../lib/iso-countries";
  * InvoiceData — stan sekcji faktury VAT w CheckoutForm.
  *
  * Wszystkie pola jako kontrolowane state (jeden obiekt), żeby uniknąć
- * 9 osobnych useState. Wstawiane jako prop do UnifiedCheckout który
- * przekazuje (po walidacji) do `/api/booking/create-intent`.
+ * 9 osobnych useState. Wstawiane do `buildRequestBody()` który serializuje
+ * do `/api/booking/create-checkout-session` po kliku "Przejdź do płatności".
  */
 /**
  * 47U (2026-05-20): `invoiceType` zawsze 'company' (uproszczenie UX).
@@ -194,13 +196,10 @@ const fmtPolish = (s: string) => {
   });
 };
 
-// Initialise Stripe.js exactly once on module load.
-const stripePromise: Promise<Stripe | null> = loadStripe(
-  process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || ""
-);
-
 // True when the configured publishable key is in TEST mode.
-// Used to surface a warning banner / "(TEST)" suffix in the UI.
+// Used to surface a warning banner w sekcji płatności.
+// (loadStripe + stripePromise zostały usunięte — Embedded Checkout SDK ładuje
+//  sam siebie w `EmbeddedCheckoutPanel` przez `stripePromise = loadStripe(...)`.)
 const IS_TEST_MODE = (
   process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || ""
 ).startsWith("pk_test_");
@@ -213,6 +212,16 @@ export function CheckoutForm({
   currentUser,
   activeVoucher,
 }: CheckoutFormProps) {
+  // ── Step (2-step flow, migracja 2026-05-28) ─────────────────────
+  // STEP 'details' — formularz: dane gościa, picker, voucher, faktura, terms.
+  // STEP 'payment' — Embedded Stripe Checkout iframe (karta + BLIK + wallets).
+  // Sidebar pricing pokazany w obu krokach.
+  // Powrót z 'payment' do 'details' (przycisk w EmbeddedCheckoutPanel) czyści
+  // sessionData parent NIE musi — komponent payment tworzy nową sesję przy mount,
+  // a stara expiruje sama po 30 min.
+  const [step, setStep] = useState<"details" | "payment">("details");
+  const [stepError, setStepError] = useState<string | null>(null);
+
   const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
   const [calendarLoading, setCalendarLoading] = useState(true);
 
@@ -278,10 +287,10 @@ export function CheckoutForm({
   const [voucherLoading, setVoucherLoading] = useState(false);
   const [voucherError, setVoucherError] = useState<string | null>(null);
 
-  // Old state machinery (clientSecret + intentLoading + submitTriggered)
-  // została usunięta — przeszliśmy na deferred PaymentIntent. PI jest
-  // tworzony dopiero przy submit w UnifiedCheckout, nie tworzy się
-  // podczas każdego renderu strony.
+  // Old state machinery (clientSecret + intentLoading + submitTriggered + deferred PI)
+  // została usunięta — od migracji 2026-05-28 (Embedded Checkout Sessions) Checkout
+  // Session jest tworzona w EmbeddedCheckoutPanel.fetchClientSecret przy mount
+  // STEP 2 (jeden POST do /api/booking/create-checkout-session per "Przejdź do płatności").
 
   // ── Fetch calendar to compute exact stay total ───────────────────
   useEffect(() => {
@@ -435,11 +444,97 @@ export function CheckoutForm({
     guestData.acceptedTerms &&
     accountFieldsValid;
 
-  // Stripe Elements pojawiają się od razu na stronie (deferred mode).
-  // Logika tworzenia PaymentIntent + confirmPayment przeniesiona do
-  // UnifiedCheckout, który robi to wszystko w jednym kliknięciu submit.
-  // Voucher jest weryfikowany przez API/booking/voucher/validate przy
-  // kliknięciu "Zastosuj" + ponownie server-side w create-intent.
+  /**
+   * Budowa requestBody dla /api/booking/create-checkout-session.
+   * Wywoływane w momencie kliku "Przejdź do płatności" — body jest zamrożone
+   * w state EmbeddedCheckoutPanel (przekazane jako prop), więc późniejsze
+   * zmiany state w CheckoutForm NIE wpłyną na payload do Stripe.
+   * Klient może wrócić do STEP 1, zmienić dane i ponownie kliknąć "Przejdź" —
+   * wtedy ta funkcja zostanie wywołana ponownie z nowymi wartościami.
+   */
+  const buildRequestBody = (): CreateCheckoutSessionBody => ({
+    listing_id: apartment.id,
+    listing_name: apartment.name,
+    apartment_slug: apartment.slug,
+    checkin,
+    checkout,
+    guests,
+    accommodation_price: accommodation,
+    cleaning_fee: cleaning || undefined,
+    currency: apartment.currency,
+    voucher_code: voucherApplied?.code || null,
+    guest: {
+      firstName: guestData.firstName.trim(),
+      lastName: guestData.lastName.trim(),
+      email: guestData.email.trim(),
+      phone: guestData.phone.trim(),
+      notes: guestData.notes.trim(),
+    },
+    terms_accepted_at: termsAcceptedAt || new Date().toISOString(),
+    invoice: invoiceData.invoiceRequested
+      ? {
+          invoiceRequested: true,
+          invoiceType: invoiceData.invoiceType,
+          invoiceCompanyName: invoiceData.companyName.trim(),
+          invoiceNip: invoiceData.nip.trim(),
+          invoiceAddressLine1: invoiceData.addressLine1.trim(),
+          invoiceAddressLine2: invoiceData.addressLine2.trim() || undefined,
+          invoicePostalCode: invoiceData.postalCode.trim(),
+          invoiceCity: invoiceData.city.trim(),
+          invoiceCountry: invoiceData.country,
+        }
+      : { invoiceRequested: false },
+    ...(createAccount ? { createAccount: true, password } : { createAccount: false }),
+    ...(earlyHours > 0 ? { earlyCheckinHours: earlyHours } : {}),
+    ...(lateHours > 0 ? { lateCheckoutHours: lateHours } : {}),
+  });
+
+  /**
+   * Handler dla przycisku "Przejdź do płatności" (STEP 1 → STEP 2).
+   * Waliduje WSZYSTKO co da się zwalidować lokalnie zanim wyślemy do backendu:
+   *   - guestFormValid (imię, nazwisko, email, phone, terms, accountFields)
+   *   - termsAcceptedAt (musi być ustawiony)
+   *   - total > 0 (klient wybrał daty)
+   *   - invoice (gdy invoiceRequested — pełna walidacja przez validateInvoice)
+   * Backend (/api/booking/create-checkout-session) i tak waliduje wszystko
+   * ponownie server-side, ale lokalna walidacja daje lepszy UX (instant feedback).
+   */
+  const handleProceedToPayment = () => {
+    setStepError(null);
+    setInvoiceFieldError(null);
+
+    if (!guestFormValid) {
+      setStepError(
+        "Uzupełnij dane kontaktowe i zaakceptuj regulamin powyżej."
+      );
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (!termsAcceptedAt) {
+      setStepError("Zaznacz akceptację regulaminu i polityki prywatności.");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (total <= 0) {
+      setStepError("Kwota rezerwacji jest nieprawidłowa.");
+      return;
+    }
+
+    const invoiceErr = validateInvoice(invoiceData);
+    if (invoiceErr) {
+      setInvoiceFieldError(invoiceErr);
+      setStepError(`Faktura: ${invoiceErr.message}`);
+      return;
+    }
+
+    // Wszystko OK — przechodzimy do płatności.
+    // EmbeddedCheckoutPanel zostanie zmountowany w STEP 2 i wywoła
+    // fetchClientSecret → POST do /api/booking/create-checkout-session.
+    setStep("payment");
+    // Scroll do góry żeby klient widział Embedded Checkout od razu (na mobile
+    // szczególnie ważne — formularz mógł być długi).
+    setTimeout(() => window.scrollTo({ top: 0, behavior: "smooth" }), 50);
+  };
 
   return (
     <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_420px]">
@@ -993,7 +1088,12 @@ export function CheckoutForm({
           </section>
         )}
 
-        {/* Sekcja 4: Płatność (Stripe Elements) */}
+        {/* Sekcja 4: Płatność.
+            2-step flow (migracja 2026-05-28):
+              STEP 1 ('details'): przycisk "Przejdź do płatności" + walidacja
+              STEP 2 ('payment'): Embedded Stripe Checkout iframe (karta + BLIK + wallets)
+            Cała sekcja zawsze widoczna (sidebar pricing jest stały),
+            renderuje conditional content na podstawie `step`. */}
         <section className="rounded-2xl bg-white border border-neutral-200 p-6">
           <h2 className="text-xl font-medium text-brand-dark mb-3">
             Płatność
@@ -1038,69 +1138,59 @@ export function CheckoutForm({
             </div>
           )}
 
-          {/* Stripe Elements — deferred mode (mode + amount + currency,
-              bez clientSecret). PaymentElement i ExpressCheckoutElement
-              renderują się od razu, PaymentIntent tworzony jest dopiero
-              w momencie submit (UnifiedCheckout robi to atomic). */}
-          {total > 0 ? (
-            <Elements
-              // KLUCZOWE (fix 2026-05-27 po feature Early/Late):
-              // Klucz oparty na DATACH + apartamencie (stałe per booking),
-              // NIE na `total` (zmienia się reaktywnie gdy klient klika Picker).
-              // Bez `key` zmiana total → React Stripe.js próbuje elements.update()
-              // który czasem failuje race condition → "Could not retrieve elements store".
-              // Z `key` stabilnym: Stripe Elements zostaje zmountowane, options auto-update OK.
-              key={`${apartment.slug}-${checkin}-${checkout}-${apartment.currency}`}
-              stripe={stripePromise}
-              options={{
-                mode: "payment",
-                // Stripe wymaga amount w smallest unit (grosze dla PLN).
-                // Min. 50 grosze (Stripe minimum).
-                amount: Math.max(50, Math.round(total * 100)),
-                currency: apartment.currency.toLowerCase(),
-                // Explicit (2026-05-28 po Stripe Support): MCC=7011 OK, BLIK active.
-                // MUSI matchować z `payment_method_types` w create-intent.
-                paymentMethodTypes: ["card", "blik"],
-                appearance: {
-                  theme: "stripe",
-                  variables: {
-                    colorPrimary: "#4a4a4a",
-                    colorBackground: "#ffffff",
-                    colorText: "#4a4a4a",
-                    fontFamily: "system-ui, sans-serif",
-                    borderRadius: "8px",
-                  },
-                },
-                locale: "pl",
-              }}
-            >
-              <UnifiedCheckout
-                total={total}
-                currency={apartment.currency}
-                guestData={guestData}
-                guestFormValid={guestFormValid}
-                listingId={apartment.id}
-                listingName={apartment.name}
-                listingSlug={apartment.slug}
-                checkin={checkin}
-                checkout={checkout}
-                guests={guests}
-                voucherCode={voucherApplied?.code || null}
-                accommodationPrice={accommodation}
-                cleaningFee={cleaning}
-                termsAcceptedAt={termsAcceptedAt}
-                invoiceData={invoiceData}
-                onInvoiceValidationError={(err) => setInvoiceFieldError(err)}
-                createAccount={createAccount}
-                password={password}
-                earlyCheckinHours={earlyHours}
-                lateCheckoutHours={lateHours}
-              />
-            </Elements>
-          ) : (
+          {total <= 0 ? (
             <p className="text-sm text-neutral-500">
               Wybierz daty pobytu żeby zobaczyć formularz płatności.
             </p>
+          ) : step === "details" ? (
+            // STEP 1 — przycisk "Przejdź do płatności"
+            <>
+              {stepError && (
+                <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3">
+                  <AlertCircle
+                    size={16}
+                    className="text-red-500 mt-0.5 flex-shrink-0"
+                  />
+                  <div className="text-xs text-red-700">{stepError}</div>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleProceedToPayment}
+                disabled={!guestFormValid || total <= 0}
+                className={`w-full rounded-lg py-3.5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2 ${
+                  !guestFormValid || total <= 0
+                    ? "bg-neutral-300 cursor-not-allowed"
+                    : "bg-brand-dark hover:bg-neutral-800 active:scale-[0.99]"
+                }`}
+              >
+                <Lock size={14} />
+                Przejdź do płatności {total} {apartment.currency}
+                <ArrowRight size={14} />
+                {IS_TEST_MODE && (
+                  <span className="ml-1 rounded bg-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                    TEST
+                  </span>
+                )}
+              </button>
+              <p className="mt-3 text-center text-xs text-neutral-500">
+                Następny krok: bezpieczna płatność przez Stripe (karta, BLIK,
+                Apple Pay, Google Pay).
+              </p>
+            </>
+          ) : (
+            // STEP 2 — Embedded Stripe Checkout
+            // requestBody zamrożony w momencie kliku "Przejdź do płatności"
+            // (poprzez wywołanie buildRequestBody() przy mount EmbeddedCheckoutPanel).
+            // Klient może wrócić do STEP 1 i zmienić dane — przy ponownym wejściu
+            // do STEP 2 powstanie nowa Session z nowymi danymi.
+            <EmbeddedCheckoutPanel
+              requestBody={buildRequestBody()}
+              onBack={() => {
+                setStep("details");
+                setStepError(null);
+              }}
+            />
           )}
         </section>
       </div>

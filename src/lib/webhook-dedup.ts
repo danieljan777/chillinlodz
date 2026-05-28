@@ -117,6 +117,53 @@ export function markEventProcessed(
 }
 
 /**
+ * Cross-event dedup po `bookingId` (migracja 2026-05-28 Embedded Checkout).
+ *
+ * Po migracji na Checkout Sessions, Stripe wysyła DWA eventy dla każdej
+ * udanej rezerwacji:
+ *   1. `checkout.session.completed` (PRIMARY — webhook tworzy rezerwację + email)
+ *   2. `payment_intent.succeeded` (LEGACY safety net)
+ *
+ * `markEventReceived` deduplikuje TYLKO po `event.id` — więc oba eventy
+ * (różne event.id) przeszłyby do handlerów = DUPLIKATY emaili + DUPLIKAT
+ * Hostify reservation create.
+ *
+ * Ten helper rozwiązuje problem cross-event:
+ *   - W handler `payment_intent.succeeded` PRZED business logic wywołaj
+ *     `hasProcessedSessionEventForBooking(bookingId)`
+ *   - Jeśli `true` → mark current event as 'skipped' + return 200 (no duplicate work)
+ *   - Jeśli `false` → procesuj normalnie (safety net path — gdy session.completed
+ *     nie dotarł z jakiegoś powodu)
+ *
+ * Implementacja: SQL LIKE na kolumnie `payload` (JSON event.data zawiera
+ * session.metadata.bookingId jako sub-string `"bookingId":"CHIL-..."`).
+ * Payload jest cięty do 100KB w markEventReceived — typowy event Stripe
+ * ma ~5-15KB więc bookingId zawsze się mieści.
+ */
+export function hasProcessedSessionEventForBooking(bookingId: string): boolean {
+  if (!bookingId || !bookingId.trim()) return false;
+
+  const db = getDb();
+  // Eskapujemy znaki specjalne LIKE (% i _) na wszelki wypadek — bookingId
+  // ma format CHIL-YYYY-NNNNN więc realnie ich nie ma, ale defensive.
+  const safeBookingId = bookingId.replace(/[%_\\]/g, "\\$&");
+  const pattern = `%"bookingId":"${safeBookingId}"%`;
+
+  const row = db
+    .prepare(
+      `SELECT 1 as found
+         FROM webhook_events
+        WHERE event_type = 'checkout.session.completed'
+          AND status = 'ok'
+          AND payload LIKE ? ESCAPE '\\'
+        LIMIT 1`
+    )
+    .get(pattern) as { found: number } | undefined;
+
+  return !!row;
+}
+
+/**
  * Diagnostyka — agregat eventów z ostatnich N dni.
  * Przydatne do panelu admin oraz CLI sanity check po deploy.
  */

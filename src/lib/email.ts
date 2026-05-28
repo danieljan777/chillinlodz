@@ -1351,6 +1351,13 @@ interface BookingAdminEmailParams {
   hostifyError?: string;
   /** Hostify reservation ID gdy ok (do referencji w stopce). */
   hostifyReservationId?: string | number;
+  /**
+   * Stripe Checkout Session ID (cs_xxx) — propagowane od migracji 2026-05-28.
+   * Optional bo stary flow (payment_intent.succeeded legacy path) go nie ma.
+   * Gdy podane, admin widzi w stopce link do Checkout Session w Stripe Dashboard
+   * obok linku do PaymentIntent.
+   */
+  sessionId?: string;
   /** Reply-To = email klienta — admin klika "Odpowiedz" i pisze wprost do gościa. */
   replyTo?: string;
 }
@@ -1370,6 +1377,11 @@ export async function sendBookingAdminEmail(
   // URL'e do dashboardów — wszystkie wpisuje 1-klikowy follow-up.
   const stripePaymentUrl = `https://dashboard.stripe.com/payments/${encodeURIComponent(p.paymentIntentId)}`;
   const cockpitUrl = `https://cockpit.chillinlodz.pl/chillin/rezerwacje?pi=${encodeURIComponent(p.paymentIntentId)}`;
+  // Stripe Checkout Session link — tylko gdy mamy session.id (od migracji 2026-05-28).
+  // Dla rezerwacji z legacy pi.succeeded flow pole jest undefined → nie pokazujemy linka.
+  const stripeSessionUrl = p.sessionId
+    ? `https://dashboard.stripe.com/payments/sessions/${encodeURIComponent(p.sessionId)}`
+    : null;
 
   // Panel statusu Hostify — 3 warianty wizualne.
   let hostifyPanel = "";
@@ -1598,6 +1610,7 @@ export async function sendBookingAdminEmail(
     hostifyPanelText,
     "",
     `Stripe:  ${stripePaymentUrl}`,
+    ...(stripeSessionUrl ? [`Session: ${stripeSessionUrl}`] : []),
     `Cockpit: ${cockpitUrl}`,
     `Hostify: https://app.hostify.com/`,
     "",

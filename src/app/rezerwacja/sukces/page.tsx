@@ -15,18 +15,26 @@ import {
 
 /**
  * Identyfikator strony — musi być identyczny z `SITE_ID` w
- * /api/booking/create-intent. Sukces page weryfikuje, że PaymentIntent
+ * /api/booking/create-checkout-session. Sukces page weryfikuje, że płatność
  * pochodzi z TEJ marki, a nie z pietryny (która korzysta z tego samego
  * konta Stripe).
  */
 const SITE_ID = "chillinlodz.pl";
 
+/**
+ * Po migracji 2026-05-28 (Embedded Checkout Sessions) Stripe redirect-uje
+ * na return_url z `?session_id=cs_xxx` (nie `?payment_intent=`).
+ * Zachowujemy też obsługę `?payment_intent=` jako fallback dla:
+ *   1. Linków z emaila potwierdzenia (jeśli kiedyś zaczniemy dodawać PI URL)
+ *   2. Legacy zakładek otwartych w trakcie deployu migracji
+ */
 interface PageProps {
   searchParams: Promise<{
     listing?: string;
-    payment_intent?: string;
-    payment_intent_client_secret?: string;
-    redirect_status?: string;
+    session_id?: string;                  // NEW (Embedded Checkout)
+    payment_intent?: string;              // LEGACY (PaymentElement)
+    payment_intent_client_secret?: string; // LEGACY
+    redirect_status?: string;             // LEGACY (Stripe Embedded nie dodaje)
   }>;
 }
 
@@ -59,6 +67,89 @@ interface BookingDetails {
  *   - brak STRIPE_SECRET_KEY (dev misconfiguration)
  *   - PI z innej marki
  *   - błąd API
+ */
+/**
+ * NEW (migracja 2026-05-28) — pobiera Stripe Checkout Session + expanded PI
+ * i mapuje do uniform BookingDetails. Używane jako primary path po Embedded Checkout.
+ *
+ * Multi-brand guard: tylko Session z naszej marki (sprawdzane przez session.metadata.site).
+ * Session.payment_status: 'paid' → 'succeeded', 'unpaid' → 'failed', inne → 'processing'.
+ */
+async function fetchCheckoutSession(
+  sessionId: string,
+): Promise<BookingDetails | null> {
+  const stripeKey = process.env.STRIPE_SECRET_KEY;
+  if (!stripeKey) {
+    console.warn("[sukces] STRIPE_SECRET_KEY missing — skipping session fetch");
+    return null;
+  }
+
+  try {
+    const stripe = new Stripe(stripeKey);
+    // Expand payment_intent żeby dostać amount + status + last_payment_error
+    // bez dodatkowego API call.
+    const session = await stripe.checkout.sessions.retrieve(sessionId, {
+      expand: ["payment_intent"],
+    });
+
+    // Multi-brand guard: tylko Session z naszej marki.
+    if (session.metadata?.site && session.metadata.site !== SITE_ID) {
+      console.warn(
+        `[sukces] session ${sessionId} from site=${session.metadata.site} — refusing to render`,
+      );
+      return null;
+    }
+
+    // Mapowanie statusu — session.payment_status jest najważniejsze.
+    let status: FinalStatus = "failed";
+    if (session.payment_status === "paid") {
+      status = "succeeded";
+    } else if (session.payment_status === "unpaid") {
+      // Session zakończona ale payment nie przeszedł (np. BLIK timeout, karta odrzucona).
+      // Stripe Embedded Checkout normalnie zatrzyma użytkownika w iframe i nie redirect,
+      // ale jeśli ktoś tu dotarł = był forced redirect po wielu próbach.
+      status = "failed";
+    } else {
+      // 'no_payment_required' — nie powinno się zdarzyć dla mode='payment'
+      status = "processing";
+    }
+
+    // PI może być stringiem lub expanded object.
+    const pi = typeof session.payment_intent === "object" && session.payment_intent
+      ? session.payment_intent
+      : null;
+    const piId = pi?.id ?? (typeof session.payment_intent === "string" ? session.payment_intent : session.id);
+
+    // Amount: preferuj amount_total z session (po line_items), fallback do pi.amount
+    const amountGr = session.amount_total ?? pi?.amount ?? 0;
+    const currency = (session.currency || pi?.currency || "pln").toUpperCase();
+
+    const md = session.metadata || {};
+
+    return {
+      status,
+      amount: amountGr / 100,
+      currency,
+      listingName: md.listing_name || undefined,
+      listingSlug: md.apartment_slug || undefined,
+      checkin: md.checkin || undefined,
+      checkout: md.checkout || undefined,
+      guests: md.guests || undefined,
+      guestEmail: md.guest_email || session.customer_details?.email || undefined,
+      guestFirstName: md.guest_first_name || undefined,
+      paymentId: piId,
+      errorMessage: pi?.last_payment_error?.message,
+    };
+  } catch (e) {
+    console.error("[sukces] failed to retrieve session:", e);
+    return null;
+  }
+}
+
+/**
+ * LEGACY — pobiera PaymentIntent bezpośrednio (stary flow PaymentElement).
+ * Zachowane jako fallback gdy URL ma `?payment_intent=` zamiast `?session_id=`.
+ * Po pełnej migracji można usunąć, ale obecnie chronimy legacy zakładki/linki.
  */
 async function fetchPaymentIntent(
   piId: string
@@ -137,13 +228,18 @@ const IS_TEST_MODE = (process.env.STRIPE_SECRET_KEY || "").startsWith(
 export default async function CheckoutSuccessPage({ searchParams }: PageProps) {
   const sp = await searchParams;
   const urlStatus = sp.redirect_status || "succeeded";
+  const sessionId = sp.session_id;
   const paymentId = sp.payment_intent;
   const listingSlug = sp.listing;
 
-  // Try to fetch booking details from Stripe. If it fails (no key, wrong
-  // brand, network error), we fall back to showing the URL-based status
-  // without any details.
-  const details = paymentId ? await fetchPaymentIntent(paymentId) : null;
+  // Preferuj session_id (Embedded Checkout od migracji 2026-05-28).
+  // Fallback do payment_intent (legacy PaymentElement / linki z emaila).
+  // Gdy oba undefined → details=null, status z URL param albo 'succeeded' default.
+  const details = sessionId
+    ? await fetchCheckoutSession(sessionId)
+    : paymentId
+      ? await fetchPaymentIntent(paymentId)
+      : null;
 
   // Determine final status: prefer fetched details, fallback to URL param.
   const finalStatus: FinalStatus = details
@@ -156,12 +252,14 @@ export default async function CheckoutSuccessPage({ searchParams }: PageProps) {
 
   const nights = nightsBetween(details?.checkin, details?.checkout);
 
-  // Build a "try again" URL preserving dates/guests from the failed PI.
+  // Build a "try again" URL preserving dates/guests from the failed payment.
+  // Wykorzystuj listingSlug z URL OR z details (Session metadata zawiera apartment_slug).
+  const effectiveSlug = listingSlug || details?.listingSlug;
   const tryAgainHref =
-    listingSlug && details?.checkin && details?.checkout
-      ? `/rezerwacja/${listingSlug}?checkin=${details.checkin}&checkout=${details.checkout}&guests=${details.guests || 2}`
-      : listingSlug
-        ? `/apartamenty/${listingSlug}`
+    effectiveSlug && details?.checkin && details?.checkout
+      ? `/rezerwacja/${effectiveSlug}?checkin=${details.checkin}&checkout=${details.checkout}&guests=${details.guests || 2}`
+      : effectiveSlug
+        ? `/apartamenty/${effectiveSlug}`
         : "/apartamenty";
 
   return (
@@ -332,23 +430,41 @@ export default async function CheckoutSuccessPage({ searchParams }: PageProps) {
                 rezerwacji oraz numerem.
               </Step>
               <Step n={2}>
-                Najpóźniej dzień przed przyjazdem prześlemy Ci instrukcję
-                check-in (kod do zamka, dokładny adres, dane kontaktowe
-                opiekuna).
+                Instrukcje check-in prześlemy w dniu przyjazdu po
+                przygotowaniu apartamentu.
               </Step>
               <Step n={3}>
                 W razie pytań napisz lub zadzwoń — pomożemy z dojazdem,
                 parkingiem i atrakcjami w okolicy.
+                <br />
+                <span className="mt-2 inline-block text-neutral-900">
+                  Tel:{" "}
+                  <a
+                    href="tel:+48539997995"
+                    className="font-medium underline decoration-dotted underline-offset-2 hover:text-brand-dark transition-colors"
+                  >
+                    +48 539 997 995
+                  </a>{" "}
+                  · Email:{" "}
+                  <a
+                    href="mailto:kontakt@chillinlodz.pl"
+                    className="font-medium underline decoration-dotted underline-offset-2 hover:text-brand-dark transition-colors"
+                  >
+                    kontakt@chillinlodz.pl
+                  </a>
+                </span>
               </Step>
             </div>
           </div>
         )}
 
         {/* ── Payment ID footer ──────────────────────────────── */}
-        {paymentId && (
+        {/* Preferuj details.paymentId (Session flow z extracted PI), fallback do
+            paymentId z URL (legacy). */}
+        {(details?.paymentId || paymentId) && (
           <p className="text-center text-xs text-neutral-400 mb-6">
             Numer transakcji:{" "}
-            <span className="font-mono">{paymentId}</span>
+            <span className="font-mono">{details?.paymentId || paymentId}</span>
           </p>
         )}
 

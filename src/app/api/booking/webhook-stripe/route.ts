@@ -9,7 +9,11 @@ import {
   sendCancellationAdminEmail,
   sendBookingAdminEmail,
 } from "../../../../lib/email";
-import { markEventReceived, markEventProcessed } from "../../../../lib/webhook-dedup";
+import {
+  markEventReceived,
+  markEventProcessed,
+  hasProcessedSessionEventForBooking,
+} from "../../../../lib/webhook-dedup";
 import {
   fromStripeMetadata,
   type RawBookingMetadata,
@@ -32,11 +36,16 @@ const SITE_ID = "chillinlodz.pl";
  * Stripe webhook endpoint. Configured in Stripe Dashboard:
  *   Developers → Webhooks → Add endpoint
  *   URL: https://chillinlodz.pl/api/booking/webhook-stripe
- *   Events: payment_intent.succeeded
+ *   Events:
+ *     - checkout.session.completed       (PRIMARY, od migracji 2026-05-28)
+ *     - payment_intent.succeeded         (LEGACY safety net + dedup z session.completed)
+ *     - charge.refunded                  (refund flow — bez zmian)
  *
- * On a successful payment, we read the booking metadata embedded in the
- * PaymentIntent (set in /api/booking/create-intent) and create the matching
- * reservation in Hostify via POST /reservations.
+ * Od migracji 2026-05-28 (Embedded Checkout Sessions, ADR 2026-05-28-migration-checkout-sessions.md):
+ * Nowe rezerwacje są tworzone przez Checkout Sessions, więc głównym handlerem jest
+ * checkout.session.completed. payment_intent.succeeded zostawiamy jako safety net —
+ * Stripe wysyła oba eventy, markEventReceived deduplikuje (pierwszy wygrywa, drugi
+ * skipped). Reszta logiki (Hostify, voucher, email) identyczna w obu ścieżkach.
  *
  * IMPORTANT: this route reads the raw request body for signature verification.
  * In the App Router we use req.text() and pass the string straight to
@@ -98,12 +107,233 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // We only care about successful payments. Other events (refunds,
-  // disputes, etc.) can be added in later iterations.
+  // ── NEW (migracja 2026-05-28) — checkout.session.completed ────────
+  // Primary handler dla rezerwacji tworzonych przez Embedded Checkout Sessions.
+  // Stripe wysyła ten event PRZED payment_intent.succeeded (zwykle), ale
+  // gwarancji kolejności nie ma. markEventReceived dedup zapewnia że tylko
+  // jeden z nich (pierwszy który dotrze) przetworzy rezerwację.
+  //
+  // session.metadata zawiera nasz canonical metadata (schema v1.2), session.payment_intent
+  // referencuje utworzonego PI (string lub Stripe.PaymentIntent jeśli expanded).
+  if (event.type === "checkout.session.completed") {
+    const session = event.data.object as Stripe.Checkout.Session;
+
+    // Defensive: nie procesujemy jeśli session nie jest opłacona.
+    // payment_status === 'paid' = klient zapłacił z sukcesem.
+    // payment_status === 'unpaid' = session ukończona ale payment failed (rzadkie, BLIK timeout).
+    // payment_status === 'no_payment_required' = mode='setup' (nas nie dotyczy).
+    if (session.payment_status !== "paid") {
+      console.log(
+        `[stripe-webhook] checkout.session.completed ${session.id} ` +
+          `payment_status=${session.payment_status} — skipping (not paid)`,
+      );
+      markEventProcessed(
+        event.id,
+        "skipped",
+        `session payment_status: ${session.payment_status}`,
+      );
+      return NextResponse.json({
+        received: true,
+        skipped: `not paid: ${session.payment_status}`,
+      });
+    }
+
+    // Parse canonical metadata z session.metadata (NIE z pi.metadata —
+    // PI metadata jest duplikatem ale parser umie czytać oba).
+    let meta: RawBookingMetadata;
+    try {
+      meta = fromStripeMetadata(
+        (session.metadata ?? {}) as Record<string, string>,
+      );
+    } catch {
+      console.warn(
+        `[stripe-webhook] session ${session.id} metadata not parseable — skipping`,
+      );
+      markEventProcessed(event.id, "skipped", "metadata schema parse error");
+      return NextResponse.json({ received: true, skipped: "bad_metadata" });
+    }
+
+    if (!meta.apartmentId || !meta.bookingId) {
+      console.log(
+        `[stripe-webhook] session ${session.id} has no apartmentId/bookingId metadata — skipping`,
+      );
+      markEventProcessed(event.id, "skipped", "no apartmentId/bookingId metadata");
+      return NextResponse.json({ received: true, skipped: "no metadata" });
+    }
+
+    if (meta.site && meta.site !== SITE_ID) {
+      console.log(
+        `[stripe-webhook] session ${session.id} from site=${meta.site} — skipping (this webhook handles ${SITE_ID})`,
+      );
+      markEventProcessed(
+        event.id,
+        "skipped",
+        `different brand: ${meta.site}`,
+      );
+      return NextResponse.json({
+        received: true,
+        skipped: "different brand",
+        site: meta.site,
+      });
+    }
+
+    // Extract payment_intent ID — może być string lub expanded object.
+    // Embedded Checkout zawsze tworzy PI, więc to NIE powinno być null po payment_status=paid.
+    const paymentIntentId =
+      typeof session.payment_intent === "string"
+        ? session.payment_intent
+        : session.payment_intent?.id ?? session.id; // fallback do session.id jako ostatnia deska ratunku
+
+    // Fake PaymentIntent-like object dla istniejących helperów które przyjmują pi.
+    // Większość helperów używa tylko pi.id + pi.metadata — nic więcej.
+    const pseudoPi = {
+      id: paymentIntentId,
+      metadata: session.metadata ?? {},
+    } as Stripe.PaymentIntent;
+
+    // ── Early/Late check-in audit ───────────────────────────────────
+    if (
+      meta.bookingId &&
+      ((meta.earlyCheckinHours ?? 0) > 0 || (meta.lateCheckoutHours ?? 0) > 0)
+    ) {
+      try {
+        upsertEarlyLateMeta({
+          bookingId: meta.bookingId,
+          paymentIntentId,
+          earlyHours: meta.earlyCheckinHours ?? 0,
+          lateHours: meta.lateCheckoutHours ?? 0,
+          earlyGr: meta.earlyCheckinGr ?? 0,
+          lateGr: meta.lateCheckoutGr ?? 0,
+          actualCheckin: meta.actualCheckinTime ?? null,
+          actualCheckout: meta.actualCheckoutTime ?? null,
+        });
+        console.log(
+          `[stripe-webhook] early/late audit saved (via session): booking=${meta.bookingId} ` +
+            `early=${meta.earlyCheckinHours ?? 0}h late=${meta.lateCheckoutHours ?? 0}h ` +
+            `extras=${((meta.earlyCheckinGr ?? 0) + (meta.lateCheckoutGr ?? 0)) / 100} PLN`,
+        );
+      } catch (e) {
+        console.error(
+          `[stripe-webhook] upsertEarlyLateMeta failed for ${meta.bookingId} (session):`,
+          e,
+        );
+      }
+    }
+
+    // TEST MODE GUARD — identycznie jak w pi.succeeded
+    if (stripeKey.startsWith("sk_test_")) {
+      console.log(
+        `[stripe-webhook] TEST MODE — skipping Hostify reservation for session ${session.id}`,
+      );
+      console.log(
+        `[stripe-webhook]   would have created: booking=${meta.bookingId} ` +
+          `apartment=${meta.apartmentId} ` +
+          `dates=${meta.checkin}→${meta.checkout} guests=${meta.guests} ` +
+          `name="${meta.customerName}" email=${meta.customerEmail} ` +
+          `amount=${meta.totalGr / 100} ${meta.currency}` +
+          (meta.voucherCode
+            ? ` voucher=${meta.voucherCode}(-${meta.voucherDiscountPercent ?? "?"}%)`
+            : ""),
+      );
+
+      if (meta.voucherCode) {
+        try {
+          markVoucherUsed(meta.voucherCode, paymentIntentId);
+        } catch (e) {
+          console.error(`[stripe-webhook] TEST: voucher mark failed:`, e);
+        }
+      }
+
+      sendBookingConfirmationEmailSafe(pseudoPi, meta, true);
+      sendBookingAdminEmailSafe(pseudoPi, meta, {
+        isTestMode: true,
+        hostifyStatus: "skipped_test",
+        sessionId: session.id,
+      });
+
+      markEventProcessed(event.id, "ok");
+      return NextResponse.json({
+        received: true,
+        skipped: "test_mode",
+        wouldHaveCreated: {
+          bookingId: meta.bookingId,
+          apartmentId: meta.apartmentId,
+          checkin: meta.checkin,
+          checkout: meta.checkout,
+          guests: meta.guests,
+          customerEmail: meta.customerEmail,
+          amount: meta.totalGr / 100,
+          currency: meta.currency,
+          voucherCode: meta.voucherCode,
+          sessionId: session.id,
+        },
+      });
+    }
+
+    // LIVE MODE
+    let hostifyReservationId: string | number | null = null;
+    try {
+      hostifyReservationId = await createHostifyReservation(pseudoPi, meta);
+    } catch (e) {
+      const msg = (e as Error).message;
+      console.error(
+        `[stripe-webhook] reservation creation failed for session ${session.id}:`,
+        e,
+      );
+
+      sendBookingAdminEmailSafe(pseudoPi, meta, {
+        isTestMode: false,
+        hostifyStatus: "failed",
+        hostifyError: msg,
+        sessionId: session.id,
+      });
+
+      markEventProcessed(event.id, "error", msg);
+      return NextResponse.json(
+        { error: "Reservation creation failed" },
+        { status: 500 },
+      );
+    }
+
+    if (meta.voucherCode) {
+      try {
+        markVoucherUsed(meta.voucherCode, paymentIntentId);
+        console.log(
+          `[stripe-webhook] voucher ${meta.voucherCode} marked as used (session ${session.id})`,
+        );
+      } catch (e) {
+        console.error(
+          `[stripe-webhook] failed to mark voucher ${meta.voucherCode} as used:`,
+          e,
+        );
+      }
+    }
+
+    sendBookingConfirmationEmailSafe(pseudoPi, meta, false);
+    sendBookingAdminEmailSafe(pseudoPi, meta, {
+      isTestMode: false,
+      hostifyStatus: "ok",
+      hostifyReservationId,
+      sessionId: session.id,
+    });
+
+    markEventProcessed(event.id, "ok");
+    return NextResponse.json({ received: true, sessionId: session.id });
+  }
+
+  // ── LEGACY (zachowane jako safety net po migracji 2026-05-28) ──────
+  // payment_intent.succeeded — Stripe wysyła ten event RAZEM z checkout.session.completed.
+  // markEventReceived dedup zapewnia że tylko pierwszy event (zwykle session.completed)
+  // tworzy rezerwację, drugi (pi.succeeded) jest skipped.
+  // Zostawiamy ten handler dla:
+  //   1. Safety net: jeśli session.completed kiedyś nie dotrze (Stripe outage),
+  //      pi.succeeded może uratować sytuację
+  //   2. Backward compat: jeśli przed migracją powstały PaymentIntenty bez Session
+  //      (zaakceptowane ale jeszcze nie zapłacone), ich późne webhook też zadziała
   if (event.type === "payment_intent.succeeded") {
     const pi = event.data.object as Stripe.PaymentIntent;
 
-    // Parse canonical metadata (schema v1.1). Tolerancyjny parser zwraca
+    // Parse canonical metadata (schema v1.2). Tolerancyjny parser zwraca
     // RawBookingMetadata z brakującymi polami jako undefined — nie crashuje.
     let meta: RawBookingMetadata;
     try {
@@ -140,6 +370,35 @@ export async function POST(req: NextRequest) {
         received: true,
         skipped: "different brand",
         site: meta.site,
+      });
+    }
+
+    // ── Cross-event dedup (migracja 2026-05-28 Embedded Checkout) ─────
+    // Stripe wysyła checkout.session.completed I payment_intent.succeeded dla
+    // każdej udanej rezerwacji. Bez tego guardu klient + admin dostają DWA emaile
+    // (jeden z każdego eventu) i Hostify dostaje DWA POST /reservations →
+    // duplicate booking.
+    //
+    // markEventReceived deduplikuje tylko po event.id (różne dla obu eventów),
+    // więc tutaj dodajemy dedup po bookingId: jeśli session.completed dla tego
+    // bookingId ma już status='ok' w webhook_events → pi.succeeded jest skip.
+    //
+    // Safety net path zachowany: gdy session.completed NIE dotarł (Stripe outage,
+    // bug po stronie Stripe), ten warunek false → pi.succeeded zadziała normalnie.
+    if (hasProcessedSessionEventForBooking(meta.bookingId)) {
+      console.log(
+        `[stripe-webhook] PI ${pi.id} skipped — booking ${meta.bookingId} ` +
+          `już obsłużony przez checkout.session.completed (cross-event dedup)`,
+      );
+      markEventProcessed(
+        event.id,
+        "skipped",
+        `duplicate of checkout.session.completed for ${meta.bookingId}`,
+      );
+      return NextResponse.json({
+        received: true,
+        skipped: "duplicate_of_session_completed",
+        bookingId: meta.bookingId,
       });
     }
 
@@ -631,6 +890,9 @@ function sendBookingAdminEmailSafe(
     hostifyStatus: "ok" | "skipped_test" | "failed";
     hostifyError?: string;
     hostifyReservationId?: string | number | null;
+    /** Stripe Checkout Session ID (cs_xxx) — propagowane od migracji 2026-05-28.
+     *  W ścieżce payment_intent.succeeded (legacy) zostaje undefined. */
+    sessionId?: string;
   },
 ): void {
   const adminAddress = process.env.EMAIL_ADMIN;
@@ -690,6 +952,7 @@ function sendBookingAdminEmailSafe(
     hostifyStatus: opts.hostifyStatus,
     hostifyError: opts.hostifyError,
     hostifyReservationId: opts.hostifyReservationId ?? undefined,
+    sessionId: opts.sessionId,
     replyTo: meta.customerEmail || undefined,
   })
     .then((ok) => {

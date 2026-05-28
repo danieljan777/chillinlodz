@@ -19,33 +19,35 @@ import {
 } from "../../../../lib/early-late-checkin";
 import { getListingBySlug, isAvailable } from "../../../../lib/hostify";
 
-/** Walidacja format email — identyczna jak w /api/auth/register dla spójności. */
+/**
+ * Walidacja format email — identyczna jak w /api/auth/register dla spójności.
+ */
 const isValidEmail = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 
-interface IntentRequestBody {
+/**
+ * Request body — IDENTYCZNY jak w starym /api/booking/create-intent.
+ * Frontend (CheckoutForm) wysyła ten sam payload do nowego endpointu —
+ * minimum zmian w UI, maksymalna stabilność.
+ */
+interface CheckoutSessionRequestBody {
   listing_id: string;
   listing_name?: string;
-  apartment_slug: string;                 // NEW — z URL /rezerwacja/{slug}
+  apartment_slug: string;
   checkin: string;
   checkout: string;
   guests: number;
-  accommodation_price: number;            // NEW — PLN, frontend ma z /api/booking/price
-  cleaning_fee?: number;                  // NEW — PLN, opcjonalne
-  currency: string;                       // 'PLN'
+  accommodation_price: number;
+  cleaning_fee?: number;
+  currency: string;
   voucher_code?: string | null;
   guest: {
     firstName: string;
     lastName: string;
     email: string;
     phone: string;
-    notes?: string;                       // mapuje na customerNotes (schema 1.1)
+    notes?: string;
   };
-  terms_accepted_at: string;              // NEW — ISO 8601 z 'Z'
-
-  // ── Faktura VAT (Sub-faza 47G+47H #47) ─────────────────────────
-  // Nested obiekt — zgodnie z konwencją chillinlodz (`guest:` też nested).
-  // Wszystkie pola opcjonalne. Gdy `invoice.invoiceRequested=false`,
-  // reszta pól pominięta i `toStripeMetadata` zapisuje invoiceRequested=false.
+  terms_accepted_at: string;
   invoice?: {
     invoiceRequested: boolean;
     invoiceType?: "private" | "company";
@@ -55,45 +57,42 @@ interface IntentRequestBody {
     invoiceAddressLine2?: string;
     invoicePostalCode?: string;
     invoiceCity?: string;
-    invoiceCountry?: string; // ISO 3166-1 alpha-2 uppercase, default 'PL'
+    invoiceCountry?: string;
   };
-
-  // ── Utworzenie konta (Sub-faza #11) ─────────────────────────────
-  // Gdy klient zaznaczy checkbox "Utwórz konto" w formularzu rezerwacji,
-  // frontend wysyła `createAccount=true` + hasło. Backend:
-  //   - sprawdza czy email już zarejestrowany (jeśli tak → 409)
-  //   - tworzy user + welcome voucher w jednej transakcji
-  //   - ustawia session cookie (klient natychmiast zalogowany)
-  //   - wysyła welcome email z voucher code (fire-and-forget, jak register)
-  // Gdy `createAccount=false`/undefined → zwykły guest checkout (bez konta).
-  // Hasło NIE trafia do Stripe metadata — hash zostaje tylko w lokalnej DB.
   createAccount?: boolean;
   password?: string;
-
-  // ── Early/Late check-in (Sub-faza Early/Late FAZA 4) ────────────
-  // Optional — frontend wysyła gdy klient wybrał wcześniejsze meldowanie
-  // lub późniejsze wymeldowanie w `EarlyLateCheckinPicker.tsx` (FAZA 5).
-  // Walidacja: zakres 0-3, edge case 1-noc + 6h blocked, server-side re-check
-  // Hostify availability (defense in depth — frontend mógł być stale).
-  // Wartości undefined / 0 = standardowe godziny (check-in 16:00 / check-out 11:00).
-  earlyCheckinHours?: number;             // 0-3
-  lateCheckoutHours?: number;             // 0-3
+  earlyCheckinHours?: number;
+  lateCheckoutHours?: number;
 }
 
 /**
- * POST /api/booking/create-intent
+ * POST /api/booking/create-checkout-session
  *
- * Creates a Stripe PaymentIntent with all booking metadata embedded
- * using canonical schema v1.1.
- * The webhook will later read that metadata to provision the
- * reservation in Hostify.
+ * Migracja 2026-05-28: zastępuje /api/booking/create-intent.
+ * Powód: BLIK nie jest wspierany w deferred PaymentIntent flow (potwierdzone
+ * przez Stripe Support 2026-05-28). Embedded Checkout Sessions wspierają
+ * BLIK + wallets (Apple Pay/Google Pay) out-of-the-box.
  *
- * Returns: { clientSecret: string, paymentIntentId: string, bookingId: string }
+ * Spec: /home/dj/Dokumenty/Claude/Projects/Płatności Stripe/docs/decisions/
+ *       2026-05-28-migration-checkout-sessions.md
+ *
+ * Walidacja, voucher, account creation, early/late, Hostify re-check, override
+ * STRIPE_LIVE_TEST_PRICE_PLN — wszystko BEZ ZMIAN vs create-intent. Jedyna
+ * różnica: stripe.checkout.sessions.create() zamiast paymentIntents.create()
+ * + line_items mapping.
+ *
+ * Returns: {
+ *   clientSecret: string,  // dla <EmbeddedCheckoutProvider />
+ *   sessionId: string,     // cs_xxx — admin email + cockpit
+ *   bookingId: string,
+ *   accountCreated: boolean,
+ *   welcomeVoucher?: { code, percentage }
+ * }
  */
 export async function POST(req: NextRequest) {
-  let body: IntentRequestBody;
+  let body: CheckoutSessionRequestBody;
   try {
-    body = (await req.json()) as IntentRequestBody;
+    body = (await req.json()) as CheckoutSessionRequestBody;
   } catch {
     return NextResponse.json(
       { error: "Invalid JSON body" },
@@ -136,18 +135,7 @@ export async function POST(req: NextRequest) {
     ? Math.round(body.cleaning_fee * 100)
     : 0;
 
-  // ── Utworzenie konta (Sub-faza #11) ───────────────────────────────
-  // Klient zaznaczył checkbox "Utwórz konto" w formularzu rezerwacji.
-  // Tworzymy user + welcome voucher PRZED Stripe PaymentIntent — żeby:
-  //   1. Jak Stripe payment padnie, klient ma konto i może próbować
-  //      ponownie (już zalogowany, dane wpisane).
-  //   2. Voucher istnieje od razu — gdy klient odwiedzi /konto/vouchers
-  //      po sukcesie, dostanie info od razu.
-  //   3. Session cookie ustawiony przed Stripe → po sukcesie klient
-  //      automatycznie zalogowany na stronie potwierdzenia.
-  //
-  // Hasło NIE trafia do Stripe metadata (bezpieczeństwo) — hash tylko
-  // w lokalnej DB. Wzorzec identyczny jak `/api/auth/register`.
+  // ── Utworzenie konta (Sub-faza #11) — identycznie jak create-intent ──
   let createdUserId: number | undefined;
   let welcomeVoucherCode: string | undefined;
   let welcomeVoucherPercent: number | undefined;
@@ -187,7 +175,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Hash + INSERT user + welcome voucher w jednej transakcji (atomicznie).
     const passwordHash = await hashPassword(passwordPlain);
     const insertUserAndVoucher = db.transaction(() => {
       const result = db
@@ -216,43 +203,28 @@ export async function POST(req: NextRequest) {
     welcomeVoucherCode = voucher.code;
     welcomeVoucherPercent = voucher.percentage;
 
-    // Ustaw session cookie — klient natychmiast zalogowany.
     await setSessionCookie(userRow);
 
-    // Welcome email — fire-and-forget (wzorzec z /api/auth/register).
-    // Failure NIE blokuje rezerwacji — voucher widoczny w /konto/vouchers
-    // niezależnie od dostarczenia maila.
     sendWelcomeEmail({
       to: emailLower,
       firstName: body.guest.firstName,
       voucherCode: voucher.code,
       voucherPercentage: voucher.percentage,
     }).catch((e) =>
-      console.error("[create-intent] welcome email failed:", e)
+      console.error("[create-checkout-session] welcome email failed:", e)
     );
 
     console.log(
-      `[create-intent] new user created (id=${createdUserId}) with welcome voucher ${welcomeVoucherCode} (-${welcomeVoucherPercent}%)`
+      `[create-checkout-session] new user created (id=${createdUserId}) with welcome voucher ${welcomeVoucherCode} (-${welcomeVoucherPercent}%)`
     );
   }
 
-  // ── Walidacja vouchera (server-side, NIGDY nie ufamy klientowi) ─
+  // ── Walidacja vouchera (server-side) — identycznie jak create-intent ──
   let discountGr = 0;
   let voucherCode: string | undefined;
   let voucherPercent: number | undefined;
   let voucherUserId: number | undefined;
 
-  // ── Auto-apply welcome voucher (Wariant C/D, Sub-faza #11) ──────
-  // Gdy klient utworzył konto w tym requestcie (createdUserId set),
-  // automatycznie aplikujemy welcome voucher do BIEŻĄCEJ rezerwacji
-  // (zamiast zostawiać na "następny pobyt"). Marketing message:
-  // "Utwórz konto + odbierz -5% od razu".
-  //
-  // Konflikt z voucher_code: jeśli klient JEDNOCZEŚNIE wysłał voucher_code
-  // (rzadkie ale możliwe), odrzucamy 400. Klient musi wybrać jeden voucher.
-  // W praktyce niezalogowany nie ma jak wpisać voucher_code (validateVoucher
-  // wymaga zalogowania), więc taki konflikt powstaje tylko gdy klient
-  // żongluje state w UI.
   if (createdUserId && welcomeVoucherCode && welcomeVoucherPercent) {
     if (body.voucher_code) {
       return NextResponse.json(
@@ -263,14 +235,12 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    // Apply welcome voucher do accommodation only (zgodne z istniejącą
-    // logiką validateVoucher — discount of accommodation, NOT total).
     discountGr = Math.round((accommodationGr * welcomeVoucherPercent) / 100);
     voucherCode = welcomeVoucherCode;
     voucherPercent = welcomeVoucherPercent;
     voucherUserId = createdUserId;
     console.log(
-      `[create-intent] welcome voucher ${welcomeVoucherCode} auto-applied to current booking ` +
+      `[create-checkout-session] welcome voucher ${welcomeVoucherCode} auto-applied to current booking ` +
         `(-${welcomeVoucherPercent}% = -${discountGr / 100} PLN)`
     );
   } else if (body.voucher_code) {
@@ -297,14 +267,12 @@ export async function POST(req: NextRequest) {
     voucherPercent = result.percentage!;
     voucherUserId = user.id;
     console.log(
-      `[create-intent] voucher ${voucherCode} applied for user ${user.id}: ` +
+      `[create-checkout-session] voucher ${voucherCode} applied for user ${user.id}: ` +
         `${body.accommodation_price} → ${(accommodationGr + cleaningFeeGr - discountGr) / 100} PLN`,
     );
   }
 
-  // ── Early/Late check-in compute + walidacja (Sub-faza FAZA 4) ────
-  // Walidacja zakresu godzin, edge case 1-noc + 6h+, server-side re-check
-  // Hostify (defense in depth). Wynik: extrasGr + actualCheckinTime + actualCheckoutTime.
+  // ── Early/Late check-in — identycznie jak create-intent ────────────
   const earlyHours = body.earlyCheckinHours ?? 0;
   const lateHours = body.lateCheckoutHours ?? 0;
   const nights = calcNights(body.checkin, body.checkout);
@@ -314,15 +282,16 @@ export async function POST(req: NextRequest) {
   let lateCheckoutGr = 0;
   let actualCheckinTime: string | undefined;
   let actualCheckoutTime: string | undefined;
+  // Pomocnicze do line items — bez nich nie zbudujemy ładnego opisu pozycji
+  let apartmentMaxGuests: number | undefined;
 
   if (earlyHours > 0 || lateHours > 0) {
-    // 1. Walidacja zakresu + edge case D12 (1-noc + 6h+ = blocked)
     try {
       validateEarlyLate(earlyHours, lateHours, nights);
     } catch (e) {
       if (e instanceof EarlyLateValidationError) {
         console.warn(
-          `[create-intent] early/late validation failed: [${e.code}] ${e.message}`
+          `[create-checkout-session] early/late validation failed: [${e.code}] ${e.message}`
         );
         return NextResponse.json(
           { error: e.message, code: e.code },
@@ -332,12 +301,11 @@ export async function POST(req: NextRequest) {
       throw e;
     }
 
-    // 2. Fetch apartament dla TIER pricing (maxGuests → A: 50zł/h vs B: 100zł/h)
     let apartment;
     try {
       apartment = await getListingBySlug(body.apartment_slug);
     } catch (e) {
-      console.error("[create-intent] getListingBySlug failed:", e);
+      console.error("[create-checkout-session] getListingBySlug failed:", e);
       return NextResponse.json(
         { error: "Błąd komunikacji z Hostify (apartament). Spróbuj ponownie." },
         { status: 503 },
@@ -349,8 +317,8 @@ export async function POST(req: NextRequest) {
         { status: 404 },
       );
     }
+    apartmentMaxGuests = apartment.maxGuests;
 
-    // 3. Compute extras (TIER A/B logic)
     const extras = calculateExtras(earlyHours, lateHours, apartment.maxGuests);
     earlyCheckinGr = extras.earlyGr;
     lateCheckoutGr = extras.lateGr;
@@ -358,11 +326,6 @@ export async function POST(req: NextRequest) {
     actualCheckinTime = extras.actualTimes.checkin;
     actualCheckoutTime = extras.actualTimes.checkout;
 
-    // 4. Server-side re-check Hostify availability (defense in depth)
-    //    Klient mógł mieć stale frontend / ktoś inny zabookował sąsiednią noc
-    //    w międzyczasie. Sprawdzamy ponownie żeby uniknąć konfliktu housekeeping.
-    //    Logika identyczna jak w /api/booking/check-early-late (FAZA 3):
-    //    early > 0 wymaga że poprzednia noc jest WOLNA, late > 0 wymaga że następna jest WOLNA.
     const prevNightStart = addDaysISO(body.checkin, -1);
     const nextNightEnd = addDaysISO(body.checkout, +1);
     try {
@@ -401,10 +364,7 @@ export async function POST(req: NextRequest) {
         }
       }
     } catch (e) {
-      console.error("[create-intent] Hostify availability re-check failed:", e);
-      // Defensywnie: gdy Hostify pada, blokujemy żeby nie zrobić overbookingu
-      // housekeeping. Klient widzi błąd zamiast paymentu który mógłby się
-      // skończyć konfliktem.
+      console.error("[create-checkout-session] Hostify availability re-check failed:", e);
       return NextResponse.json(
         {
           error:
@@ -416,36 +376,13 @@ export async function POST(req: NextRequest) {
     }
 
     console.log(
-      `[create-intent] early/late: ${earlyHours}h early + ${lateHours}h late, ` +
+      `[create-checkout-session] early/late: ${earlyHours}h early + ${lateHours}h late, ` +
         `tier=${extras.tier}, extras=${extrasGr / 100} PLN, ` +
         `actual ${actualCheckinTime} → ${actualCheckoutTime}`,
     );
   }
 
-  // ── #52 LIVE switch test override ─────────────────────────────────
-  //
-  // ENV `STRIPE_LIVE_TEST_PRICE_PLN` (np. "2") nadpisuje totalGr na podaną
-  // kwotę W ZŁOTYCH. Używane RAZ przy switch TEST→LIVE żeby pierwszy real
-  // payment Twoją kartą był mały (2 zł zamiast pełnej ceny apartamentu).
-  //
-  // **BEZPIECZEŃSTWO:**
-  //   - Działa TYLKO gdy env explicit ustawione (brak env = normalny flow)
-  //   - Stripe min charge PLN = 200 gr (2 zł) — mniej i tak odrzuci
-  //   - Loguje WYRAŹNIE w stderr — łatwo zauważyć w monitoringu
-  //   - Po teście USUWASZ env z .env.local + restart Passenger → koniec override
-  //
-  // **JAK UŻYĆ:**
-  //   1. Na vh.pl edytuj .env.local, dodaj linię: STRIPE_LIVE_TEST_PRICE_PLN=2
-  //   2. touch tmp/restart.txt (Passenger reload)
-  //   3. Zrób TESTOWĄ rezerwację Twoją prawdziwą kartą (zapłaci 2 zł, NIE
-  //      kwotę z Hostify)
-  //   4. Po sukcesie zwrot przez Stripe Dashboard refund
-  //   5. **USUŃ linię STRIPE_LIVE_TEST_PRICE_PLN= z .env.local**
-  //   6. touch tmp/restart.txt znowu
-  //   7. Od tego momentu real klienci płacą normalne ceny
-  //
-  // Po zakończeniu switch'a TEST→LIVE ten kod można zostawić — nieaktywny
-  // bez env. Albo usunąć w cleanup'ie. Decyzja na potem.
+  // ── #52E LIVE switch test override — identycznie jak create-intent ─
   let totalGr =
     accommodationGr + cleaningFeeGr - discountGr + extrasGr;
   const overrideRaw = process.env.STRIPE_LIVE_TEST_PRICE_PLN;
@@ -454,15 +391,10 @@ export async function POST(req: NextRequest) {
     if (Number.isFinite(overridePln) && overridePln >= 2 && overridePln < 100) {
       const overrideGr = Math.round(overridePln * 100);
       console.warn(
-        `⚠️  [create-intent] STRIPE_LIVE_TEST_PRICE_PLN override ACTIVE: ` +
+        `⚠️  [create-checkout-session] STRIPE_LIVE_TEST_PRICE_PLN override ACTIVE: ` +
           `real total ${totalGr / 100} PLN → CHARGED ${overridePln} PLN. ` +
           `USUŃ env po teście!`
       );
-      // Override TOTAL + spójne pola żeby walidator `toStripeMetadata`
-      // (TOTAL_MISMATCH check) zaakceptował metadata. Inaczej:
-      //   "totalGr (200) ≠ accommodation + cleaning + cityTax - discount + extras (50000)"
-      // Stosujemy najprostszy układ: cała kwota jako accommodation, reszta 0
-      // (early/late extras też wyzerowane — 2 zł flat).
       totalGr = overrideGr;
       accommodationGr = overrideGr;
       cleaningFeeGr = 0;
@@ -470,12 +402,9 @@ export async function POST(req: NextRequest) {
       extrasGr = 0;
       earlyCheckinGr = 0;
       lateCheckoutGr = 0;
-      // UWAGA: voucherCode + voucherPercent + earlyHours + lateHours zostają
-      // w metadata — audit trail się zachowuje (klient wybrał early/late,
-      // tylko CHARGE jest zoverridden do 2 zł).
     } else {
       console.error(
-        `[create-intent] STRIPE_LIVE_TEST_PRICE_PLN=${overrideRaw} jest niepoprawne ` +
+        `[create-checkout-session] STRIPE_LIVE_TEST_PRICE_PLN=${overrideRaw} jest niepoprawne ` +
           `(wymagane: 2-99 PLN). Override IGNOROWANY, charging normal totalGr.`
       );
     }
@@ -483,17 +412,18 @@ export async function POST(req: NextRequest) {
 
   const bookingId = nextBookingId();
 
-  // ── Build canonical metadata payload (schema v1.1) ──────────────
+  // ── Canonical metadata payload (schema v1.2) — identycznie ──────────
+  const apartmentName = body.listing_name ?? `Apartament ${body.listing_id}`;
   const raw: RawBookingMetadata = {
     site: "chillinlodz.pl",
     bookingId,
     source: "website",
     apartmentId: String(body.listing_id),
     apartmentSlug: body.apartment_slug,
-    apartmentName: body.listing_name ?? `Apartament ${body.listing_id}`,
+    apartmentName,
     checkin: body.checkin,
     checkout: body.checkout,
-    nights,  // computed wcześniej w bloku early/late dla walidacji edge case D12
+    nights,
     guests: body.guests,
     customerName: `${body.guest.firstName} ${body.guest.lastName}`.trim(),
     customerEmail: body.guest.email,
@@ -510,14 +440,7 @@ export async function POST(req: NextRequest) {
     totalGr,
     voucherCode,
     voucherDiscountPercent: voucherPercent,
-    // Faktura VAT — odzwierciedla wybór klienta z formularza (Sub-faza 47G #47).
-    // Conditional walidacja w `toStripeMetadata`: gdy invoiceRequested=true,
-    // wymaga invoiceType + addressLine1 + postalCode + city, dodatkowo
-    // gdy type='company' wymaga companyName + nip (z NIP checksum dla PL).
     invoiceRequested: body.invoice?.invoiceRequested ?? false,
-    // 47U: default 'company' gdy invoiceRequested=true ale brak invoiceType
-    // w body (nowy klient po 47U deploy). Akceptujemy też 'private' z historic
-    // body żeby nie zepsuć klientów z otwartą starą zakładką w trakcie deploy.
     invoiceType: body.invoice?.invoiceRequested
       ? body.invoice?.invoiceType ?? "company"
       : undefined,
@@ -529,14 +452,6 @@ export async function POST(req: NextRequest) {
     invoiceCity: body.invoice?.invoiceCity,
     invoiceCountry: body.invoice?.invoiceCountry,
     termsAcceptedAt: body.terms_accepted_at,
-
-    // ── Early/Late check-in (canonical schema v1.2, sekcja 4.9) ─────
-    // Wszystkie 6 pól optional — zero / undefined gdy klient nie wybrał extras.
-    // Walidator `toStripeMetadata`:
-    //   - Range check (0-3)
-    //   - Sanity: hours == 0 ⇔ gr == 0
-    //   - Edge case D12: 1-noc + 6h+ → block (już złapane wcześniej w validateEarlyLate)
-    //   - totalGr formula z extras: total = acc + cleaning + cityTax - discount + earlyGr + lateGr
     earlyCheckinHours: earlyHours > 0 ? earlyHours : undefined,
     earlyCheckinGr: earlyCheckinGr > 0 ? earlyCheckinGr : undefined,
     lateCheckoutHours: lateHours > 0 ? lateHours : undefined,
@@ -551,7 +466,7 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     if (e instanceof MetadataValidationError) {
       console.warn(
-        `[create-intent] metadata validation failed: [${e.code}] ${e.field}: ${e.message}`,
+        `[create-checkout-session] metadata validation failed: [${e.code}] ${e.field}: ${e.message}`,
       );
       return NextResponse.json(
         { error: e.message, field: e.field, code: e.code },
@@ -561,58 +476,209 @@ export async function POST(req: NextRequest) {
     throw e;
   }
 
+  // ── Line items — mapowanie na format Stripe Checkout ──────────────
+  // Discount aplikowany w `unit_amount` accommodation (Stripe NIE wspiera
+  // ujemnych line_items; Stripe Coupon byłby overkill dla naszych voucherów).
+  // Sanity: jeśli discountGr > accommodationGr (nie powinno się zdarzyć przy
+  // normalnych voucherach 5-20%), guard wymusza min Stripe charge = 50 grosze.
+  const accommodationAfterDiscount = Math.max(
+    50,
+    accommodationGr - discountGr,
+  );
+
+  const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = [];
+
+  // 1. Nocleg (zawsze pierwszy) — po voucherze.
+  //    Description: daty + liczba gości, żeby klient widział breakdown
+  //    również w Stripe UI (nie tylko w naszym sidebar).
+  const nightsLabel = nights === 1 ? "noc" : nights < 5 ? "noce" : "nocy";
+  const guestsLabel = body.guests === 1 ? "gość" : "gości";
+  lineItems.push({
+    price_data: {
+      currency: "pln",
+      product_data: {
+        name:
+          voucherCode && voucherPercent
+            ? `${apartmentName} — ${nights} ${nightsLabel} (voucher -${voucherPercent}%)`
+            : `${apartmentName} — ${nights} ${nightsLabel}`,
+        description: `${body.checkin} → ${body.checkout} · ${body.guests} ${guestsLabel}`,
+      },
+      unit_amount: accommodationAfterDiscount,
+    },
+    quantity: 1,
+  });
+
+  // 2. Sprzątanie końcowe (jeśli > 0)
+  if (cleaningFeeGr > 0) {
+    lineItems.push({
+      price_data: {
+        currency: "pln",
+        product_data: { name: "Sprzątanie końcowe" },
+        unit_amount: cleaningFeeGr,
+      },
+      quantity: 1,
+    });
+  }
+
+  // 3. Wcześniejsze meldowanie (jeśli > 0)
+  //    Description z TIER pricing dla transparency (klient widzi 50zł/h lub 100zł/h).
+  if (earlyCheckinGr > 0 && earlyHours > 0) {
+    const tierLabel =
+      apartmentMaxGuests && apartmentMaxGuests > 6 ? "100 zł/h" : "50 zł/h";
+    lineItems.push({
+      price_data: {
+        currency: "pln",
+        product_data: {
+          name: `Wcześniejsze meldowanie (${earlyHours}h)`,
+          description: `Check-in o ${actualCheckinTime ?? "?"} zamiast 16:00 · ${tierLabel}`,
+        },
+        unit_amount: earlyCheckinGr,
+      },
+      quantity: 1,
+    });
+  }
+
+  // 4. Późniejsze wymeldowanie (jeśli > 0)
+  if (lateCheckoutGr > 0 && lateHours > 0) {
+    const tierLabel =
+      apartmentMaxGuests && apartmentMaxGuests > 6 ? "100 zł/h" : "50 zł/h";
+    lineItems.push({
+      price_data: {
+        currency: "pln",
+        product_data: {
+          name: `Późniejsze wymeldowanie (${lateHours}h)`,
+          description: `Check-out o ${actualCheckoutTime ?? "?"} zamiast 11:00 · ${tierLabel}`,
+        },
+        unit_amount: lateCheckoutGr,
+      },
+      quantity: 1,
+    });
+  }
+
+  // Sanity check: suma line items === totalGr
+  // Defensive — gdyby line items rozjeżdżały się z totalGr, Stripe wystawi
+  // klientowi inny rachunek niż nasz sidebar. Lepiej crash niż mismatch.
+  const lineItemsTotalGr = lineItems.reduce(
+    (acc, li) =>
+      acc + (li.price_data?.unit_amount ?? 0) * (li.quantity ?? 1),
+    0,
+  );
+  if (lineItemsTotalGr !== totalGr) {
+    console.error(
+      `[create-checkout-session] line items total mismatch: ` +
+        `sum=${lineItemsTotalGr} vs totalGr=${totalGr} (booking ${bookingId})`,
+    );
+    return NextResponse.json(
+      {
+        error:
+          "Wewnętrzny błąd kalkulacji ceny. Skontaktuj się z nami, podając kod " +
+          bookingId,
+      },
+      { status: 500 },
+    );
+  }
+
+  // ── Return URL z placeholder Stripe ────────────────────────────────
+  // Stripe podstawia {CHECKOUT_SESSION_ID} (literally — uppercase) za prawdziwe cs_xxx.
+  // Strona sukcesu używa session_id żeby zweryfikować payment_status przed
+  // pokazaniem confirmation (przeciwko fake URL manipulation).
+  const origin = req.headers.get("origin") || "https://chillinlodz.pl";
+  const returnUrl =
+    `${origin}/rezerwacja/sukces` +
+    `?session_id={CHECKOUT_SESSION_ID}` +
+    `&listing=${encodeURIComponent(body.apartment_slug)}`;
+
   const stripe = new Stripe(secretKey);
 
   try {
-    const paymentIntent = await stripe.paymentIntents.create({
-      amount: totalGr,
-      currency: "pln",
-      // Explicit payment_method_types (2026-05-28 po Stripe Support potwierdzeniu):
-      // MCC=7011 ustawione + blik_payments capability active. P24 inactive (P24
-      // restriction dla MCC 7011 — accommodation, branżowy block). Stripe Support
-      // potwierdził że trzeba explicit `payment_method_types` żeby BLIK się
-      // pojawił w PaymentElement. Wallets (Apple/Google Pay/Link) handled przez
-      // ExpressCheckoutElement w UI (osobne wallet API, niezależne).
+    const session = await stripe.checkout.sessions.create({
+      // ui_mode embedded — checkout zagnieżdżony w naszej stronie (nie redirect).
+      // Wymaga return_url (NIE success_url/cancel_url jak w hosted mode).
+      ui_mode: "embedded",
+      mode: "payment",
+      line_items: lineItems,
+
+      // Explicit payment methods (NIE automatic_payment_methods) —
+      // chcemy przewidywalność, nie pojawi się nagle Klarna/Affirm bez wiedzy.
+      // Wallets (Apple Pay/Google Pay) są pod 'card' i włączają się automatycznie
+      // gdy device/browser kompatybilny — nie wymagają osobnej konfiguracji.
       payment_method_types: ["card", "blik"],
-      receipt_email: body.guest.email,
-      description: `${raw.apartmentName} (${body.checkin} → ${body.checkout})`,
-      // Statement descriptor: klient widzi "LODZ* CHILLIN" na wyciągu bankowym.
-      // Prefix "LODZ*" ustawiony w Stripe Dashboard → Settings → Public details.
-      // Suffix max 22 znaków łącznie z prefiksem, tylko ASCII.
-      statement_descriptor_suffix: "CHILLIN",
+
+      // Customer info — Stripe pre-fillsuje email w PaymentElement.
+      customer_email: body.guest.email,
+
+      // Lokalizacja UI Stripe (label, error messages, BLIK kod label, etc.)
+      locale: "pl",
+
+      // Metadata na poziomie Session — Stripe propaguje na PaymentIntent
+      // automatycznie po sukcesie. Webhook checkout.session.completed
+      // dostaje session.metadata, payment_intent.succeeded dostaje pi.metadata.
       metadata,
+
+      // Duplikujemy metadata + opis na PaymentIntent (defensive — gdyby
+      // Stripe kiedyś zmienił propagation behavior). Plus dodajemy
+      // statement_descriptor + receipt_email które są tylko na PI level.
+      payment_intent_data: {
+        metadata,
+        receipt_email: body.guest.email,
+        description: `${apartmentName} (${body.checkin} → ${body.checkout})`,
+        // Statement descriptor: klient widzi "LODZ* CHILLIN" na wyciągu.
+        // Prefix "LODZ*" ustawiony w Stripe Dashboard → Settings → Public details.
+        statement_descriptor_suffix: "CHILLIN",
+      },
+
+      // Return URL z placeholder Stripe (zostanie zamieniony na real cs_xxx).
+      return_url: returnUrl,
+
+      // Session TTL — 30 minut. Klient już ma wypełniony formularz, dłuższa
+      // sesja niepotrzebna. Po expirze klient musi wypełnić formularz od nowa.
+      expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
     });
 
+    if (!session.client_secret) {
+      console.error(
+        `[create-checkout-session] Stripe returned session without client_secret: ${session.id}`,
+      );
+      return NextResponse.json(
+        { error: "Stripe nie zwrócił client_secret. Spróbuj ponownie." },
+        { status: 502 },
+      );
+    }
+
     // Legacy audit (tylko jeśli voucher) — zapis PO Stripe success, żeby nie
-    // utworzyć rekordu dla PI którego nie udało się stworzyć.
+    // utworzyć rekordu dla Session której nie udało się stworzyć.
+    // UWAGA: insertLegacyMeta przyjmuje paymentIntentId, ale Session jeszcze
+    // nie ma PI (PI jest tworzony przy faktycznej płatności). Używamy session.id
+    // jako tymczasowy placeholder — webhook upsertEarlyLateMeta poprawi
+    // właściwym PI ID po sukcesie. Schema bookings_legacy_meta przyjmuje string
+    // więc cs_xxx też przejdzie (NOT NULL constraint OK).
     if (voucherCode && voucherUserId !== undefined) {
       try {
         insertLegacyMeta({
           bookingId,
-          paymentIntentId: paymentIntent.id,
+          paymentIntentId: session.id,  // cs_xxx tymczasowo, webhook zaktualizuje
           voucherUserId,
           voucherCode,
-          // accommodationGr to już pełna cena pre-discount (body.accommodation_price
-          // jest subtotalem PRZED voucher — patrz validateVoucher i komentarze
-          // w `bookings-legacy-meta.ts` przy `originalAccommodationGr`).
           originalAccommodationGr: accommodationGr,
         });
       } catch (e) {
-        // Nie blokuj rezerwacji jeśli audit failuje — log + idziemy.
         console.error(
-          `[create-intent] legacy audit insert failed for ${bookingId}:`,
+          `[create-checkout-session] legacy audit insert failed for ${bookingId}:`,
           e,
         );
       }
     }
 
+    console.log(
+      `[create-checkout-session] session created: ${session.id} ` +
+        `booking=${bookingId} total=${totalGr / 100} PLN ` +
+        `line_items=${lineItems.length}`,
+    );
+
     return NextResponse.json({
-      clientSecret: paymentIntent.client_secret,
-      paymentIntentId: paymentIntent.id,
+      clientSecret: session.client_secret,
+      sessionId: session.id,
       bookingId,
-      // Sub-faza #11 — info dla frontend: czy konto się utworzyło + voucher.
-      // Frontend pokazuje confirmation "Konto utworzone, voucher -X% dostępny
-      // w panelu" po pomyślnej rezerwacji. Undefined gdy createAccount=false.
       accountCreated: createdUserId !== undefined,
       welcomeVoucher: welcomeVoucherCode
         ? { code: welcomeVoucherCode, percentage: welcomeVoucherPercent }
@@ -620,7 +686,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (e) {
     const msg = (e as Error).message;
-    console.error("[stripe] create-intent failed:", msg);
+    console.error("[stripe] create-checkout-session failed:", msg);
     return NextResponse.json(
       { error: `Stripe error: ${msg}` },
       { status: 502 },
@@ -632,16 +698,10 @@ export async function POST(req: NextRequest) {
  * Normalizuje numer telefonu z formatu wolnego tekstu do E.164.
  * Akceptuje: "+48 501 234 567", "501-234-567", "48501234567", "+15551234567".
  * Zwraca format pasujący do regex E.164 (`^\+[1-9]\d{6,14}$`).
- *
- * Jeśli wynik nie pasuje, walidator schematu rzuci INVALID_PHONE
- * w toStripeMetadata — klient dostanie 400 z dokładnym kodem błędu.
  */
 function normalizeToE164(phone: string): string {
   const stripped = phone.replace(/[\s\-()]/g, "");
   if (stripped.startsWith("+")) return stripped;
-  // Polski numer bez `+` to dokładnie 11 cyfr: "48" + 9 cyfr ("48501234567").
-  // Dłuższe / krótsze ciągi z prefiksem "48" są niejednoznaczne — wpadają w
-  // domyślną gałąź, walidator schematu zgłasza INVALID_PHONE z konkretnym kodem.
   if (stripped.startsWith("48") && stripped.length === 11) return `+${stripped}`;
   return `+48${stripped}`;
 }
@@ -649,10 +709,6 @@ function normalizeToE164(phone: string): string {
 /**
  * Helper — przesuwa datę YYYY-MM-DD o N dni (dodatnio / ujemnie).
  * Używane w server-side re-check Hostify availability dla sąsiednich nocy.
- *
- * @example
- *   addDaysISO("2026-06-10", -1)  // → "2026-06-09" (poprzedni dzień)
- *   addDaysISO("2026-06-10", +1)  // → "2026-06-11" (następny dzień)
  */
 function addDaysISO(dateStr: string, days: number): string {
   const d = new Date(dateStr + "T00:00:00Z");
