@@ -85,13 +85,13 @@ export const FAQ_CATEGORIES: FaqCategory[] = [
         id: "early-late-checkin",
         question: "Czy mogę zameldować się wcześniej lub wymeldować później?",
         answer:
-          "Tak — oferujemy wcześniejsze meldowanie (do 13:00) i późniejsze wymeldowanie (do 14:00) jako płatny dodatek. Cena: <strong>50 zł za godzinę</strong> w apartamentach do 6 osób, <strong>100 zł za godzinę</strong> w większych. Opcję wybierzesz w trakcie rezerwacji — dostępność sprawdzamy automatycznie.",
+          "Tak — oferujemy wcześniejsze meldowanie (do 13:00) i późniejsze wymeldowanie (do 14:00) jako płatny dodatek. Opcję wybierzesz w trakcie rezerwacji — dostępność sprawdzamy automatycznie.",
       },
       {
         id: "self-checkin",
         question: "Jak działa self check-in?",
         answer:
-          "Każdy apartament ma elektroniczny dostęp (klucz cyfrowy lub kod do zamka). W dniu przyjazdu otrzymasz mailem i SMS-em dokładny adres, instrukcję wejścia oraz kod. Możesz wejść samodzielnie o dowolnej godzinie po standardowym meldowaniu — bez kontaktu z obsługą.",
+          "Większość naszych apartamentów ma elektroniczny dostęp (klucz cyfrowy lub kod do zamka). W dniu przyjazdu otrzymasz mailem dokładny adres, instrukcję wejścia oraz kod. Możesz wejść samodzielnie o dowolnej godzinie po standardowym meldowaniu — bez kontaktu z obsługą.",
       },
     ],
   },
@@ -112,7 +112,7 @@ export const FAQ_CATEGORIES: FaqCategory[] = [
         id: "blik",
         question: "Czy mogę zapłacić BLIK-iem?",
         answer:
-          "Tak — BLIK jest dostępny od razu w formularzu płatności. Wpisz numer telefonu z aplikacji bankowej, otwórz aplikację banku i potwierdź transakcję kodem BLIK. To najszybsza i najwygodniejsza metoda płatności w Polsce.",
+          "Tak — BLIK jest dostępny od razu w formularzu płatności. Otwórz aplikację banku i potwierdź transakcję kodem BLIK. To najszybsza i najwygodniejsza metoda płatności w Polsce.",
       },
       {
         id: "faktura-vat",
@@ -133,7 +133,7 @@ export const FAQ_CATEGORIES: FaqCategory[] = [
         id: "wifi-klima",
         question: "Czy w apartamencie jest Wi-Fi i klimatyzacja?",
         answer:
-          'Wszystkie nasze apartamenty mają szybkie Wi-Fi. Klimatyzacja jest dostępna w większości apartamentów — informacja widoczna w sekcji „Udogodnienia" na stronie każdego apartamentu. Sprawdź szczegóły konkretnego lokalu przed rezerwacją.',
+          'Wszystkie nasze apartamenty mają szybkie Wi-Fi. Klimatyzacja jest dostępna w niektórych apartamentach — informacja widoczna w sekcji „Udogodnienia" na stronie apartamentu. Sprawdź szczegóły konkretnego lokalu przed rezerwacją.',
       },
       {
         id: "zwierzeta",
@@ -181,7 +181,7 @@ export const FAQ_CATEGORIES: FaqCategory[] = [
         id: "problem-podczas-pobytu",
         question: "Co jeśli wystąpi problem podczas pobytu?",
         answer:
-          "Zadzwoń od razu na numer alarmowy podany w instrukcji check-in. Dostępni jesteśmy 24/7 dla pilnych spraw (awaria, brak prądu, problem z dostępem). W razie sytuacji wymagającej interwencji ekipy technicznej dotrzemy w ciągu 1-2 godzin.",
+          "Zadzwoń od razu na numer alarmowy podany w instrukcji check-in. Dostępni jesteśmy 24/7 dla pilnych spraw (awaria, brak prądu, problem z dostępem). Poza tymi sytuacjami — skontaktuj się z nami w godzinach pracy, a my szybko pomożemy rozwiązać problem. Zależy nam na Twojej satysfakcji i komfortowym pobycie.",
       },
     ],
   },
