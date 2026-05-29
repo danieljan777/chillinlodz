@@ -66,8 +66,11 @@ next-env.d.ts
 
 # Local SQLite databases
 # Produkcyjne bazy żyją w /home/USER/data/ na vh.pl (DB_PATH w .env.local).
-# Lokalne data/ to dev-only — nie commitować (mogą zawierać dane testowych klientów).
-data/
+# Lokalne data/ (root level) to dev-only — nie commitować (mogą zawierać
+# dane testowych klientów). UWAGA: `/data/` z prefiksem `/` blokuje TYLKO
+# root level — `src/data/` (TS data files: apartments, FAQ, ratings) nadal
+# tracked. Wcześniej reguła `data/` (bez `/`) blokowała src/data/* też,
+# przez co src/data/faq.ts był silent-ignored (2026-05-30 zdiagnozowane).
 /data/
 
 # Passenger trigger files (vh.pl server-only)
