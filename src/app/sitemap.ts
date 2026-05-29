@@ -61,6 +61,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: 0.6,
     },
     {
+      url: `${baseUrl}/faq`,
+      lastModified: STATIC_CONTENT_LAST_MODIFIED,
+      changeFrequency: "monthly",
+      priority: 0.6, // FAQ ważne dla SEO long-tail + rich snippets — wyższe niż regulamin
+    },
+    {
       url: `${baseUrl}/regulamin`,
       lastModified: STATIC_CONTENT_LAST_MODIFIED,
       changeFrequency: "yearly",

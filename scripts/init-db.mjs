@@ -207,6 +207,60 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_bookings_legacy_pi ON bookings_legacy_meta(payment_intent_id);
 `);
 
+// ────────────────────────────────────────────────────────────────────────
+// CANCELLED RESERVATIONS — lokalny cache ID anulowanych rezerwacji z Hostify
+// ────────────────────────────────────────────────────────────────────────
+//
+// Background: Hostify API jest "dumb" — nie wspiera filtrów query, field
+// selectorów, ani daty filter. /reservations zwraca PEŁNE 100 rezerwacji × 88
+// pól (~225 KB) per page niezależnie od parametrów. Konto chillinlodz ma 3030
+// rezerwacji = 31 pages × 1.8s = ~56s samego downloadu na każdy cache miss.
+// Cache 5min → ~150 fetchy/dzień × 31 calls = ~4500 API calls/dzień, czas
+// build strony ~125s (zweryfikowane 2026-05-30 przez Daniela).
+//
+// Rozwiązanie: cron sync raz dziennie pobiera wszystkie reservations,
+// ekstraktuje TYLKO IDs cancelled, zapisuje do tej tabeli. fetchAllBcomRatings
+// w lib/hostify.ts czyta z tej tabeli (1 SQL query, < 1ms) zamiast 31 API calls.
+//
+// Daily lag akceptowalny — recenzje z anulowanych rezerwacji pojawiają się
+// w API Hostify z opóźnieniem, więc 24h sync interval nie wpływa na user
+// experience.
+//
+// Cron sync: scripts/sync-cancelled-reservations.mjs (run via vh.pl cron 0 3 * * *)
+db.exec(`
+  CREATE TABLE IF NOT EXISTS cancelled_reservations (
+    id          INTEGER PRIMARY KEY,
+    synced_at   INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000)
+  );
+`);
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_cancelled_synced_at ON cancelled_reservations(synced_at);
+`);
+
+// ────────────────────────────────────────────────────────────────────────
+// GUEST NAMES — lokalny cache imion gości z Hostify
+// ────────────────────────────────────────────────────────────────────────
+//
+// Background: identycznie jak cancelled_reservations. Hostify ma 2655 gości
+// (2026-05-30, konto chillinlodz). /guests endpoint zwraca pełne payload
+// (~50 pól per guest: email, telefon, adres, dokumenty...) — my używamy
+// TYLKO first_name. To 27 stron × ~1-2s = ~30-50s SAMEGO downloadu per
+// cache miss. Wszystkie filtry Hostify ignorowane (sprawdzone 2026-05-30).
+//
+// Tabela synchronizowana przez scripts/sync-hostify-cache.mjs raz dziennie
+// (vh.pl cron 0 3 * * *). fetchGuestNames w lib/hostify.ts czyta z tej
+// tabeli (1 SQL query, < 1ms) zamiast 27 API calls.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS guest_names (
+    id          INTEGER PRIMARY KEY,
+    first_name  TEXT    NOT NULL,
+    synced_at   INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000)
+  );
+`);
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_guest_names_synced_at ON guest_names(synced_at);
+`);
+
 // ── Migracja: 6 kolumn dla Early/Late check-in (FAZA 7, 2026-05-27) ─
 //
 // SQLite NIE wspiera `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`. Sprawdzamy

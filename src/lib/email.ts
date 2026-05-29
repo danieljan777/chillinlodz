@@ -359,6 +359,15 @@ export async function sendBookingConfirmationEmail(
           <li>W razie pytań możesz odpowiedzieć na tę wiadomość lub zadzwonić: <a href="tel:+48539997995" style="color:#9e8e7e;text-decoration:none">+48 539 997 995</a>.</li>
         </ol>
 
+        <div style="background:#fafafa;border:1px solid #e5e5e5;border-radius:8px;padding:14px 18px;margin:0 0 24px">
+          <p style="font-size:13px;color:#525252;margin:0 0 4px;font-weight:600">
+            Masz pytania przed przyjazdem?
+          </p>
+          <p style="font-size:13px;color:#737373;line-height:1.6;margin:0">
+            Sprawdź <a href="https://chillinlodz.pl/faq" style="color:#9e8e7e;text-decoration:underline">najczęściej zadawane pytania</a> — godziny check-in/out, parking, klimatyzacja, BLIK, faktury VAT i więcej.
+          </p>
+        </div>
+
         <hr style="border:none;border-top:1px solid #e5e5e5;margin:32px 0" />
         <p style="font-size:11px;color:#a3a3a3;line-height:1.6;margin:0">
           Numer transakcji: <span style="font-family:monospace">${escapeHtml(p.paymentId)}</span><br>
@@ -401,6 +410,9 @@ export async function sendBookingConfirmationEmail(
     "1. W ciągu kilku godzin skontaktujemy się z Tobą mailem.",
     "2. Instrukcje check-in wyślemy w dniu przyjazdu po przygotowaniu apartamentu.",
     "3. Pytania? Odpowiedz na ten email lub zadzwoń: +48 539 997 995",
+    "",
+    "Masz pytania przed przyjazdem? Sprawdź najczęstsze pytania:",
+    "https://chillinlodz.pl/faq",
     "",
     `Numer transakcji: ${p.paymentId}`,
     "",

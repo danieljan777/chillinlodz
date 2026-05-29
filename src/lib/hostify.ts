@@ -795,22 +795,10 @@ interface HostifyReviewsResponse {
   total?: number;
 }
 
-/** Hostify /guests endpoint response — używane do mapowania guest_id → imię.
- *  Pola nazwy używamy `unknown` bo Hostify czasem zwraca obiekty zamiast
- *  stringów (np. `name: { first: "Anna", last: "K" }`). Defensywnie
- *  filtrujemy do stringów w `_fetchGuestNamesUncached`. */
-interface HostifyGuestsResponse {
-  success?: boolean;
-  guests?: {
-    id: number;
-    first_name?: unknown;
-    name?: unknown;
-    full_name?: unknown;
-    display_name?: unknown;
-  }[];
-  total?: number;
-  next_page?: string | null;
-}
+// HostifyGuestsResponse interface usunięty (2026-05-30) — fetchGuestNames
+// teraz czyta z lokalnej SQLite, bez direct API call. Logika fetch + parse
+// (z defensive handling object/string dla pola `name`) jest w
+// scripts/sync-hostify-cache.mjs.
 
 /**
  * Fetch all Booking.com reviews and aggregate into a per-listing average.
@@ -844,78 +832,49 @@ type BcomRatingEntry = [
  *     bez komentarza, te są bezwartościowe wizualnie)
  */
 /**
- * Hostify /reservations endpoint response — minimum fields needed for status check.
- */
-interface HostifyReservationsResponse {
-  success?: boolean;
-  reservations?: {
-    id: number;
-    status?: string | null;
-  }[];
-}
-
-/**
- * Pobiera Set<reservationId> dla wszystkich rezerwacji o status === 'cancelled'.
+ * Pobiera Set<reservationId> z lokalnej SQLite cache (tabela `cancelled_reservations`).
  *
- * Paginowane do 10 stron × 200 = 2000 rezerwacji (typowy dataset chillinlodz to
- * ~500-1000). Używane jako filtr w fetchAllBcomRatings żeby pominąć recenzje
- * z anulowanych rezerwacji (Booking.com nie pokazuje ich publicznie).
+ * Tło: Hostify API jest "dumb" — żaden filter, field selector, ani date filter
+ * nie działa (zweryfikowane 2026-05-30). /reservations zwraca pełne 100 × 88 pól
+ * (~225 KB) per page. Konto chillinlodz ma 3030 rezerwacji = 31 pages × ~1.8s
+ * = ~56s SAMEGO downloadu na każdy cache miss. Bez tej optymalizacji strona
+ * apartamentu ładowała się 125 sekund (potwierdzone przez Daniela).
  *
- * Cache — wrapper unstable_cache poniżej (5 min revalidate, jak inne Hostify cache).
- * W przypadku błędu API zwracamy pusty Set (graceful degradation — agregacja
- * po prostu uwzględni wszystkie reviews, jak poprzednio).
+ * Zamiast 31 API calls do Hostify, czytamy IDs z lokalnej SQLite tabeli
+ * `cancelled_reservations` (1 SQL query, < 1ms). Tabela synchronizowana raz
+ * dziennie przez vh.pl cron (3:00 noc, scripts/sync-cancelled-reservations.mjs).
+ *
+ * Daily lag akceptowalny — recenzje anulowanych rezerwacji pojawiają się
+ * w Hostify z opóźnieniem, 24h sync interval nie ma wpływu na UX.
+ *
+ * Graceful degradation:
+ *   - Pusta tabela (cron jeszcze nie wykonany lub brak DB) → pusty Set →
+ *     agregacja uwzględni wszystkie reviews jak poprzednio (jak przed fix-em).
+ *   - Błąd SQLite → log warning + pusty Set.
  */
-async function _fetchCancelledReservationIdsUncached(): Promise<Set<number>> {
-  const cancelled = new Set<number>();
+function fetchCancelledReservationIds(): Set<number> {
   try {
-    let page = 1;
-    // UWAGA: Hostify ignoruje per_page > 100 (zweryfikowane 2026-05-29 —
-    // request z per_page=200 zwraca i tak 100). Plus query `status=cancelled`
-    // jest ignorowany, więc musimy filtrować lokalnie.
-    const PER_PAGE = 100;
-    // 40 × 100 = 4000 — typowy dataset chillinlodz to ~3030 (2026-05-29),
-    // bufor 33% dla wzrostu w kolejnych miesiącach.
-    const MAX_PAGES = 40;
-    let totalSeen = 0;
-    while (page <= MAX_PAGES) {
-      const data = await hostifyGet<HostifyReservationsResponse>(
-        `/reservations?per_page=${PER_PAGE}&page=${page}`
-      );
-      const reservations = data.reservations || [];
-      totalSeen += reservations.length;
-      for (const r of reservations) {
-        if (typeof r.id === "number" && r.status === "cancelled") {
-          cancelled.add(r.id);
-        }
-      }
-      if (reservations.length < PER_PAGE) break;
-      page += 1;
-    }
+    // Import dynamiczny — `./db` ciągnie better-sqlite3 (Node-only), nie chcemy
+    // top-level import bo ten plik jest również używany w client code (Listing
+    // type itp.). dynamic require działa tylko w server runtime.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { getDb } = require("./db") as typeof import("./db");
+    const db = getDb();
+    const rows = db
+      .prepare("SELECT id FROM cancelled_reservations")
+      .all() as Array<{ id: number }>;
+    const set = new Set<number>(rows.map((r) => r.id));
     console.log(
-      `[hostify] Found ${cancelled.size} cancelled reservations ` +
-        `(scanned ${totalSeen} reservations across ${page} pages)`
+      `[hostify] Loaded ${set.size} cancelled reservation IDs from local SQLite (< 1ms vs ~56s API)`
     );
+    return set;
   } catch (e) {
     console.warn(
-      "[hostify] fetchCancelledReservationIds failed — returning empty set:",
+      "[hostify] Cannot load cancelled_reservations from SQLite — using empty set:",
       e
     );
+    return new Set();
   }
-  return cancelled;
-}
-
-const _fetchCancelledReservationIdsCached = unstable_cache(
-  async (): Promise<number[]> => {
-    const set = await _fetchCancelledReservationIdsUncached();
-    return Array.from(set);
-  },
-  ["hostify-cancelled-reservations-v1"],
-  { revalidate: 300 } // 5 min — same as other Hostify caches
-);
-
-async function fetchCancelledReservationIds(): Promise<Set<number>> {
-  const arr = await _fetchCancelledReservationIdsCached();
-  return new Set(arr);
 }
 
 async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
@@ -989,28 +948,38 @@ async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
       page += 1;
     }
 
-    // Step 1.5 — pobierz mapowanie guest_id → first_name z osobnego endpointu.
-    // W Hostify recenzje nie zawierają nazwy — tylko numeryczny guest_id.
-    // Pobieramy wszystkich gości naraz (cache'owane), budujemy mapę.
-    const guestNames = await fetchGuestNames();
+    // Step 1.5 — load guest_id → first_name z lokalnej SQLite cache.
+    // Tabela `guest_names` synchronizowana przez vh.pl cron (scripts/sync-hostify-cache.mjs).
+    // Bez tego cache strony ładowały się ~50s przez 27 API calls do Hostify /guests.
+    const guestNames = fetchGuestNames();
 
-    // Step 1.7 — fetch reservation statuses dla filtra cancelled (FIX 2026-05-29).
+    // Step 1.7 — load cancelled reservation IDs z lokalnej SQLite cache
+    // (FIX 2026-05-29, optimized 2026-05-30).
+    //
     // Booking.com NIE pokazuje publicznie reviews z anulowanych rezerwacji,
     // ale Hostify API zwraca je jako rekord administracyjny. Bez tego filtra
     // nasza średnia rozjeżdża się z publiczną na Booking (potwierdzone na
-    // przykładzie Wólczańska 222: 3 reviews u nas → 2 na Booking, trzecia
-    // była z reservation 701557886 ze status=cancelled, rating=1 "Uwaga
-    // płacicie a nie macie noclegu").
+    // przykładzie Wólczańska 222).
     //
-    // Pobieramy wszystkie rezerwacje paginowane (typowo 2-3 calls × 200) i
-    // budujemy Map<reservationId, status>. Cache 5min razem z resztą agregacji.
-    const cancelledReservationIds = await fetchCancelledReservationIds();
-    const cancelledCount = allReviews.filter(
-      (r) => r.reservationId !== null && cancelledReservationIds.has(r.reservationId)
-    ).length;
-    if (cancelledCount > 0) {
-      console.log(
-        `[hostify] Filtering out ${cancelledCount} BCom reviews from cancelled reservations`
+    // Tabela `cancelled_reservations` synchronizowana raz dziennie przez vh.pl
+    // cron (scripts/sync-cancelled-reservations.mjs). Bez tego cache strony
+    // ładowały się ~125s przez 31 API calls do Hostify. Teraz < 1ms.
+    const cancelledReservationIds = fetchCancelledReservationIds();
+    if (cancelledReservationIds.size > 0) {
+      const cancelledCount = allReviews.filter(
+        (r) =>
+          r.reservationId !== null &&
+          cancelledReservationIds.has(r.reservationId)
+      ).length;
+      if (cancelledCount > 0) {
+        console.log(
+          `[hostify] Filtering out ${cancelledCount} BCom reviews from cancelled reservations`
+        );
+      }
+    } else {
+      console.warn(
+        "[hostify] ⚠ cancelled_reservations DB pusta — uruchom scripts/sync-cancelled-reservations.mjs " +
+          "lub poczekaj na vh.pl cron 3:00 noc."
       );
     }
 
@@ -1128,69 +1097,49 @@ async function fetchAllBcomRatings(): Promise<
 }
 
 /**
- * Pobiera mapowanie guest_id → first_name z /guests endpointu.
+ * Pobiera mapowanie guest_id → first_name z lokalnej SQLite cache (tabela `guest_names`).
  *
- * Hostify w /reviews zwraca tylko `guest_id` (numeryczny) — żeby pokazać
- * imię w UI musimy je doznaczyć z osobnego endpointu. Cache 1h
- * (revalidate: 3600) bo dane gości zmieniają się rzadko.
+ * Tło: identyczne jak fetchCancelledReservationIds. Hostify ma 2655 gości
+ * (chillinlodz 2026-05-30), /guests zwraca pełne payload (~50 pól per guest:
+ * email, telefon, dokumenty...) per page = 27 stron × ~1-2s = ~30-50s SAMEGO
+ * downloadu per cache miss. Wszystkie filtry Hostify ignorowane.
  *
- * Z bezpieczeństwa pokazujemy TYLKO first_name (bez nazwiska) — standard
- * Booking.com, Airbnb. Imię + miesiąc/rok pobytu wystarcza do wiarygodności,
- * pełne nazwisko byłoby naruszeniem prywatności gości.
+ * Zamiast 27 API calls do Hostify, czytamy guest_id → first_name z lokalnej
+ * SQLite tabeli `guest_names` (1 SQL query, < 1ms). Tabela synchronizowana
+ * raz dziennie przez vh.pl cron (3:00 noc, scripts/sync-hostify-cache.mjs).
+ *
+ * Z bezpieczeństwa zapisujemy TYLKO first_name (bez nazwiska) — standard
+ * Booking.com, Airbnb. Imię + miesiąc/rok pobytu wystarcza do wiarygodności
+ * recenzji, pełne nazwisko byłoby naruszeniem prywatności.
+ *
+ * Daily lag akceptowalny — nowe imię gościa pojawia się dopiero po recenzji,
+ * a recenzje też pojawiają się z opóźnieniem na Booking.
+ *
+ * Graceful degradation:
+ *   - Pusta tabela → pusty Map → UI pokaże "Gość" zamiast imienia.
+ *   - Błąd SQLite → log warning + pusty Map.
  */
-type GuestNameEntry = [number, string];
-
-async function _fetchGuestNamesUncached(): Promise<GuestNameEntry[]> {
-  const result = new Map<number, string>();
+function fetchGuestNames(): Map<number, string> {
   try {
-    let page = 1;
-    const PER_PAGE = 200;
-    const MAX_PAGES = 20; // 4000 gości max — z zapasem na lata
-
-    while (page <= MAX_PAGES) {
-      const data = await hostifyGet<HostifyGuestsResponse>(
-        `/guests?per_page=${PER_PAGE}&page=${page}`
-      );
-      const guests = data.guests || [];
-      if (guests.length === 0) break;
-
-      for (const g of guests) {
-        if (typeof g.id !== "number" || g.id <= 0) continue;
-        // Pierwsza dostępna nazwa — first_name preferowany.
-        // Hostify czasem zwraca pole `name` jako OBIEKT (np. {first, last})
-        // a nie string — dlatego defensywnie sprawdzamy typeof.
-        const asString = (v: unknown): string =>
-          typeof v === "string" ? v : "";
-        const fullName = (
-          asString(g.first_name) ||
-          asString(g.name) ||
-          asString(g.full_name) ||
-          asString(g.display_name) ||
-          ""
-        ).trim();
-        if (!fullName) continue;
-        const firstName = fullName.split(/\s+/)[0];
-        if (firstName) result.set(g.id, firstName);
-      }
-      if (guests.length < PER_PAGE) break;
-      page += 1;
-    }
-    console.log(`[hostify] Fetched ${result.size} guest name(s)`);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { getDb } = require("./db") as typeof import("./db");
+    const db = getDb();
+    const rows = db
+      .prepare("SELECT id, first_name FROM guest_names")
+      .all() as Array<{ id: number; first_name: string }>;
+    const map = new Map<number, string>();
+    for (const r of rows) map.set(r.id, r.first_name);
+    console.log(
+      `[hostify] Loaded ${map.size} guest name(s) from local SQLite (< 1ms vs ~50s API)`
+    );
+    return map;
   } catch (e) {
-    console.warn("[hostify] fetchGuestNames failed:", e);
+    console.warn(
+      "[hostify] Cannot load guest_names from SQLite — using empty map:",
+      e
+    );
+    return new Map();
   }
-  return Array.from(result.entries());
-}
-
-const _fetchGuestNamesCached = unstable_cache(
-  _fetchGuestNamesUncached,
-  ["hostify-guest-names-v1"],
-  { revalidate: 3600 } // 1h
-);
-
-async function fetchGuestNames(): Promise<Map<number, string>> {
-  const entries = await _fetchGuestNamesCached();
-  return new Map(entries);
 }
 
 /**

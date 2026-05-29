@@ -82,6 +82,11 @@ export function Footer() {
             </h4>
             <ul className="space-y-3 text-sm text-neutral-500">
               <li>
+                <Link href="/faq" className="hover:text-brand-dark transition-colors">
+                  FAQ — Najczęstsze pytania
+                </Link>
+              </li>
+              <li>
                 <Link href="/polityka-prywatnosci" className="hover:text-brand-dark transition-colors">
                   Polityka prywatności
                 </Link>
