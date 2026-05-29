@@ -1230,7 +1230,11 @@ export async function getListings(): Promise<Listing[]> {
     //   - dodania numeru ewidencyjnego (SLUG_TO_EVIDENCJA_NUMBER)
     //   - skrócenia długiego slug (jak Piotrkowska 77)
     const EXCLUDED_HOSTIFY_IDS = new Set<string>([
-      "700038928", // ghost — bez nazwy w API response
+      "700038928", // ghost — TR47B z pustym name w API response
+      "700067948", // xxxOVERBOOKING — virtual listing Hostify dla overbooking conflict resolution
+      //              (gdy 2 channels dają rezerwację na ten sam termin, Hostify
+      //              przerzuca jedną z nich na ten virtual listing żeby nie psuć
+      //              kalendarza prawdziwego apartamentu — NIE pokazujemy publicznie)
     ]);
     const filteredAll = all.filter(
       (raw) => !EXCLUDED_HOSTIFY_IDS.has(String(raw.id))

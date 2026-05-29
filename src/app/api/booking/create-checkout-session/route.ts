@@ -25,6 +25,64 @@ import { getListingBySlug, isAvailable } from "../../../../lib/hostify";
 const isValidEmail = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 
 /**
+ * Server-side pricing fetch z Hostify — używa DOKŁADNIE tego samego endpointu
+ * co `/api/booking/price` (wrapper Hostify `/listings/price`).
+ *
+ * Zwraca breakdown w GROSZACH (zachowuje precyzję dla porównania):
+ *   - accommodationGr — same noclegi (price.price)
+ *   - cleaningFeeGr   — opłata sprzątanie (price.cleaning_fee)
+ *   - nights          — liczba nocy (informacyjnie)
+ *
+ * Returns:
+ *   - null   gdy Hostify zwraca success:false (termin niedostępny / błąd)
+ *   - rzuca  gdy network error / server misconfiguration (caller łapie i 503)
+ *
+ * Używa `include_fees=1` żeby cleaning_fee było wyodrębnione w response.
+ */
+async function fetchHostifyPriceBreakdown(
+  listingId: string,
+  startDate: string,
+  endDate: string,
+  guests: number,
+): Promise<{
+  accommodationGr: number;
+  cleaningFeeGr: number;
+  nights: number;
+} | null> {
+  const apiKey = process.env.HOSTIFY_API_KEY;
+  const apiUrl = process.env.HOSTIFY_API_URL || "https://api-rms.hostify.com";
+  if (!apiKey) {
+    throw new Error("HOSTIFY_API_KEY missing");
+  }
+
+  const url = new URL(`${apiUrl}/listings/price`);
+  url.searchParams.set("listing_id", String(listingId));
+  url.searchParams.set("start_date", startDate);
+  url.searchParams.set("end_date", endDate);
+  url.searchParams.set("guests", String(guests));
+  url.searchParams.set("include_fees", "1");
+
+  const res = await fetch(url.toString(), {
+    headers: { "x-api-key": apiKey, Accept: "application/json" },
+  });
+  if (!res.ok) {
+    throw new Error(`Hostify ${res.status} ${res.statusText}`);
+  }
+  const data = await res.json();
+  // Hostify czasem zwraca 200 OK z success:false (np. "The period is not
+  // available"). Traktujemy jako brak dostępności — caller zwróci 409.
+  if (!data?.success || !data?.price) {
+    return null;
+  }
+
+  return {
+    accommodationGr: Math.round((data.price.price ?? 0) * 100),
+    cleaningFeeGr: Math.round((data.price.cleaning_fee ?? 0) * 100),
+    nights: data.price.nights ?? 0,
+  };
+}
+
+/**
  * Request body — IDENTYCZNY jak w starym /api/booking/create-intent.
  * Frontend (CheckoutForm) wysyła ten sam payload do nowego endpointu —
  * minimum zmian w UI, maksymalna stabilność.
@@ -134,6 +192,177 @@ export async function POST(req: NextRequest) {
   let cleaningFeeGr = body.cleaning_fee
     ? Math.round(body.cleaning_fee * 100)
     : 0;
+
+  // ════════════════════════════════════════════════════════════════
+  // SECURITY: server-side walidacja ceny + dostępności + zgodności slug↔id
+  // (FAZY 1+2+3, wprowadzone 2026-05-30)
+  //
+  // Atak który zamykamy:
+  //   1. Klient w DevTools edytuje JS → wysyła accommodation_price=1 zamiast 600
+  //      → kupuje weekend za 1 zł. FAZA 1 to wyłapuje.
+  //   2. Klient wysyła cleaning_fee=0 → unika opłaty sprzątania. FAZA 1 to wyłapuje.
+  //   3. Klient miesza apartment_slug taniego z listing_id drogiego → płaci
+  //      tanio za drogi. FAZA 3 to wyłapuje.
+  //   4. Race condition (2 osoby na te same daty) → double booking.
+  //      FAZA 2 (server-side isAvailable re-check) to wyłapuje.
+  //
+  // Wszystkie czeki MUSZĄ pójść przed `stripe.checkout.sessions.create()` —
+  // inaczej Stripe utworzy session a Hostify reservation poleci w webhooku
+  // i mamy bałagan: pobrana płatność + nieprawidłowa rezerwacja.
+  // ════════════════════════════════════════════════════════════════
+
+  // ── FAZA 3a: slug whitelist + fetch apartment ────────────────────
+  // getListingBySlug zwraca undefined dla slug spoza SLUG_TO_HOSTIFY_ID
+  // (whitelist apartamentów aktywnych w portalu chillinlodz). Defensywnie
+  // chroni przed manipulacją slug i przed legacy/usuniętymi apartamentami.
+  let apartment: Awaited<ReturnType<typeof getListingBySlug>>;
+  try {
+    apartment = await getListingBySlug(body.apartment_slug);
+  } catch (e) {
+    console.error("[create-checkout-session] getListingBySlug failed:", e);
+    return NextResponse.json(
+      { error: "Błąd komunikacji z Hostify (apartament). Spróbuj ponownie." },
+      { status: 503 },
+    );
+  }
+  if (!apartment) {
+    console.warn(
+      `[create-checkout-session] INVALID_SLUG: apartament "${body.apartment_slug}" ` +
+        `nie istnieje w SLUG_TO_HOSTIFY_ID (możliwy atak lub legacy URL)`,
+    );
+    return NextResponse.json(
+      {
+        error: `Apartament "${body.apartment_slug}" nie istnieje lub został usunięty.`,
+        code: "INVALID_SLUG",
+      },
+      { status: 404 },
+    );
+  }
+
+  // ── FAZA 3b: zgodność apartment_slug ↔ listing_id ────────────────
+  // Wartość listing_id przychodzi też w body (z UI), ale klient mógł ją
+  // sfałszować. Server-side comparujemy z faktycznym apartment.id z Hostify.
+  if (String(apartment.id) !== String(body.listing_id)) {
+    console.warn(
+      `[create-checkout-session] SLUG_LISTING_MISMATCH: ` +
+        `slug=${body.apartment_slug} → apartment.id=${apartment.id}, ` +
+        `body.listing_id=${body.listing_id} (możliwy atak)`,
+    );
+    return NextResponse.json(
+      {
+        error: "Niezgodność identyfikatorów apartamentu. Odśwież stronę i spróbuj ponownie.",
+        code: "SLUG_LISTING_MISMATCH",
+      },
+      { status: 400 },
+    );
+  }
+
+  // ── FAZA 1: server-side pricing verification ─────────────────────
+  // Wywołujemy DOKŁADNIE ten sam Hostify endpoint co `/api/booking/price`
+  // używany przez UI (BookingWidget), porównujemy z body. Tolerancja 1 grosz
+  // dla rounding edge cases (Hostify zwraca PLN z 2 miejscami po przecinku,
+  // my zaokrąglamy do groszy).
+  let serverPrice: {
+    accommodationGr: number;
+    cleaningFeeGr: number;
+    nights: number;
+  } | null = null;
+  try {
+    serverPrice = await fetchHostifyPriceBreakdown(
+      body.listing_id,
+      body.checkin,
+      body.checkout,
+      body.guests,
+    );
+  } catch (e) {
+    console.error(
+      "[create-checkout-session] Hostify /listings/price failed:",
+      e,
+    );
+    return NextResponse.json(
+      {
+        error: "Nie udało się zweryfikować ceny. Spróbuj ponownie za chwilę.",
+        code: "PRICE_FETCH_FAILED",
+      },
+      { status: 503 },
+    );
+  }
+  if (!serverPrice) {
+    return NextResponse.json(
+      {
+        error: "Termin niedostępny lub ceny nie można zweryfikować.",
+        code: "PRICE_UNAVAILABLE",
+      },
+      { status: 409 },
+    );
+  }
+
+  const TOLERANCE_GR = 1; // 1 grosz tolerancji rounding
+  const accommodationDiff = Math.abs(
+    serverPrice.accommodationGr - accommodationGr,
+  );
+  const cleaningDiff = Math.abs(serverPrice.cleaningFeeGr - cleaningFeeGr);
+
+  if (accommodationDiff > TOLERANCE_GR || cleaningDiff > TOLERANCE_GR) {
+    console.warn(
+      `[create-checkout-session] PRICE_MISMATCH (możliwy atak): ` +
+        `slug=${body.apartment_slug}, dates=${body.checkin}→${body.checkout}, guests=${body.guests} ` +
+        `| accommodation client=${body.accommodation_price}, server=${serverPrice.accommodationGr / 100} (diff ${accommodationDiff} gr) ` +
+        `| cleaning client=${body.cleaning_fee ?? 0}, server=${serverPrice.cleaningFeeGr / 100} (diff ${cleaningDiff} gr)`,
+    );
+    return NextResponse.json(
+      {
+        error:
+          "Cena rezerwacji nie zgadza się z aktualną stawką. Odśwież stronę i spróbuj ponownie.",
+        code: "PRICE_MISMATCH",
+      },
+      { status: 400 },
+    );
+  }
+
+  // ── FAZA 2: availability re-check ────────────────────────────────
+  // Defense in depth — frontend mógł być stale, ktoś inny mógł zarezerwować
+  // te same daty w międzyczasie. Bez tego ryzyko double-booking.
+  try {
+    const isAvail = await isAvailable(
+      String(apartment.id),
+      body.checkin,
+      body.checkout,
+    );
+    if (!isAvail) {
+      console.warn(
+        `[create-checkout-session] NOT_AVAILABLE (race condition lub stale frontend): ` +
+          `slug=${body.apartment_slug}, dates=${body.checkin}→${body.checkout}`,
+      );
+      return NextResponse.json(
+        {
+          error:
+            "Apartament niedostępny w tym terminie — ktoś inny zarezerwował przed chwilą. Odśwież i wybierz inny termin.",
+          code: "NOT_AVAILABLE",
+        },
+        { status: 409 },
+      );
+    }
+  } catch (e) {
+    console.error(
+      "[create-checkout-session] isAvailable check failed:",
+      e,
+    );
+    return NextResponse.json(
+      {
+        error:
+          "Tymczasowy problem z weryfikacją dostępności. Spróbuj ponownie za chwilę.",
+        code: "AVAILABILITY_CHECK_FAILED",
+      },
+      { status: 503 },
+    );
+  }
+
+  // ════════════════════════════════════════════════════════════════
+  // Po tym punkcie WSZYSTKIE wartości są verified server-side.
+  // Reszta logiki (account creation, voucher, early/late) operuje na
+  // zaufanych danych.
+  // ════════════════════════════════════════════════════════════════
 
   // ── Utworzenie konta (Sub-faza #11) — identycznie jak create-intent ──
   let createdUserId: number | undefined;
@@ -301,22 +530,9 @@ export async function POST(req: NextRequest) {
       throw e;
     }
 
-    let apartment;
-    try {
-      apartment = await getListingBySlug(body.apartment_slug);
-    } catch (e) {
-      console.error("[create-checkout-session] getListingBySlug failed:", e);
-      return NextResponse.json(
-        { error: "Błąd komunikacji z Hostify (apartament). Spróbuj ponownie." },
-        { status: 503 },
-      );
-    }
-    if (!apartment) {
-      return NextResponse.json(
-        { error: `Apartament "${body.apartment_slug}" nie istnieje` },
-        { status: 404 },
-      );
-    }
+    // apartment już pobrane wcześniej (FAZA 3a) — używamy go bez ponownego
+    // fetcha. Defensywny non-null assertion bo wcześniejsze sprawdzenia
+    // (linia ~155) gwarantują że apartment jest defined.
     apartmentMaxGuests = apartment.maxGuests;
 
     const extras = calculateExtras(earlyHours, lateHours, apartment.maxGuests);
@@ -591,6 +807,16 @@ export async function POST(req: NextRequest) {
   const stripe = new Stripe(secretKey);
 
   try {
+    // FAZA 3c (security 2026-05-30) — Stripe idempotency key.
+    // Chroni przed:
+    //   - Double-click "Zarezerwuj" w 0.5s → 2 sessions, 2 PI, możliwe 2 charge'y
+    //   - Network retry (klient timeout, retry, server tworzy 2 sessions)
+    // Stripe deduplikuje requests z tym samym idempotency key w okresie 24h
+    // i zwraca tę samą session zamiast tworzyć nową. bookingId jest unikalny
+    // per kliknięcie (z `nextBookingId()`), więc retry tej samej rezerwacji
+    // = ten sam key = ta sama session.
+    const idempotencyKey = `chillin-${bookingId}-create-session`;
+
     const session = await stripe.checkout.sessions.create({
       // ui_mode embedded — checkout zagnieżdżony w naszej stronie (nie redirect).
       // Wymaga return_url (NIE success_url/cancel_url jak w hosted mode).
@@ -633,6 +859,9 @@ export async function POST(req: NextRequest) {
       // Session TTL — 30 minut. Klient już ma wypełniony formularz, dłuższa
       // sesja niepotrzebna. Po expirze klient musi wypełnić formularz od nowa.
       expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+    }, {
+      // FAZA 3c — Stripe idempotency key chroni przed double-click + retry.
+      idempotencyKey,
     });
 
     if (!session.client_secret) {
