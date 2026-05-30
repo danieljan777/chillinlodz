@@ -12,6 +12,18 @@ const nextConfig: NextConfig = {
         hostname: "go.hostify.pl",
       },
     ],
+    /**
+     * Formaty wyjściowe Next.js Image — preferowany AVIF (~30-50% mniejszy
+     * niż WebP przy podobnej jakości), z fallbackiem do WebP.
+     * Klient dostaje najlepszy format który jego przeglądarka wspiera.
+     * Paritet z pietrynaapartments.pl (dodane 2026-05-30, CWV fix).
+     */
+    formats: ["image/avif", "image/webp"],
+    /**
+     * Dozwolone wartości quality w komponentach Image.
+     * 75 = default (thumbnails), 85 = galeria, 95 = hero/lightbox.
+     */
+    qualities: [75, 85, 95],
   },
 
   /**

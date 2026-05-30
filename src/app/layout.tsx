@@ -15,7 +15,7 @@ import { getCurrentUser } from "../lib/auth";
 // fonts.googleapis.com → szybszy LCP, lepsze Core Web Vitals,
 // plus zero IP-leak do Google = bonus dla RODO).
 const headingFont = Cormorant_Garamond({
-  subsets: ["latin", "latin-ext"],
+  subsets: ["latin"],
   weight: ["300", "400", "500", "600"],
   display: "swap",
   variable: "--font-heading",
@@ -23,7 +23,7 @@ const headingFont = Cormorant_Garamond({
 
 // Inter — body font. Te same wagi jak poprzednio (300/400/500/600).
 const bodyFont = Inter({
-  subsets: ["latin", "latin-ext"],
+  subsets: ["latin"],
   weight: ["300", "400", "500", "600"],
   display: "swap",
   variable: "--font-body",
