@@ -74,7 +74,7 @@ export const ApartmentMiniCard = forwardRef<
       }`}
     >
       {/* Thumbnail */}
-      <div className="relative w-24 h-24 sm:w-28 sm:h-28 flex-shrink-0 rounded-lg overflow-hidden bg-neutral-100">
+      <div className="relative w-24 h-24 sm:w-28 sm:h-28 shrink-0 rounded-lg overflow-hidden bg-neutral-100">
         {apartment.images[0]?.url && (
           <Image
             src={apartment.images[0].url}

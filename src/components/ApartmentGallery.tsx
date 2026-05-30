@@ -7,7 +7,9 @@ import Counter from "yet-another-react-lightbox/plugins/counter";
 import Fullscreen from "yet-another-react-lightbox/plugins/fullscreen";
 import Zoom from "yet-another-react-lightbox/plugins/zoom";
 import { Images } from "lucide-react";
+// @ts-ignore: CSS side-effect import with no type declarations
 import "yet-another-react-lightbox/styles.css";
+// @ts-ignore: CSS side-effect import with no type declarations
 import "yet-another-react-lightbox/plugins/counter.css";
 
 interface ApartmentImage {
@@ -48,7 +50,7 @@ export function ApartmentGallery({
   // No images at all — graceful empty state.
   if (images.length === 0) {
     return (
-      <div className="aspect-[16/7] rounded-xl bg-neutral-100 flex items-center justify-center text-neutral-400 text-sm">
+      <div className="aspect-16/7 rounded-xl bg-neutral-100 flex items-center justify-center text-neutral-400 text-sm">
         Brak zdjęć
       </div>
     );
@@ -66,7 +68,7 @@ export function ApartmentGallery({
             <button
               key={i}
               onClick={() => openAt(i)}
-              className="snap-start shrink-0 w-[85%] aspect-[4/3] bg-neutral-100 rounded-lg overflow-hidden relative"
+              className="snap-start shrink-0 w-[85%] aspect-4/3 bg-neutral-100 rounded-lg overflow-hidden relative"
               aria-label={`Otwórz zdjęcie ${i + 1} z ${images.length}`}
             >
               <Image

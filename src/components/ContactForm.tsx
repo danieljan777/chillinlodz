@@ -98,7 +98,7 @@ export default function ContactForm() {
           >
             <CheckCircle2
               size={16}
-              className="text-green-600 mt-0.5 flex-shrink-0"
+              className="text-green-600 mt-0.5 shrink-0"
               aria-hidden="true"
             />
             <div className="text-xs text-green-800 leading-relaxed">
@@ -114,7 +114,7 @@ export default function ContactForm() {
           >
             <AlertCircle
               size={16}
-              className="text-red-500 mt-0.5 flex-shrink-0"
+              className="text-red-500 mt-0.5 shrink-0"
               aria-hidden="true"
             />
             <div className="text-xs text-red-700 leading-relaxed">

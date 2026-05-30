@@ -68,7 +68,7 @@ export function ApartmentsMapPanel({
     <div className="flex h-full w-full">
       {/* ── Left panel: scrollable mini-cards ─────────────────── */}
       <aside
-        className="hidden md:flex flex-col w-[380px] flex-shrink-0 border-r border-neutral-200 bg-white"
+        className="hidden md:flex flex-col w-95 shrink-0 border-r border-neutral-200 bg-white"
         aria-label="Lista apartamentów"
       >
         <div className="px-4 py-3 border-b border-neutral-200">

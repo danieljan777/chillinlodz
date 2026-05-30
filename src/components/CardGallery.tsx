@@ -38,7 +38,7 @@ export function CardGallery({
   // Empty state — keep aspect ratio, render placeholder background.
   if (total === 0) {
     return (
-      <div className="relative aspect-[4/3] overflow-hidden bg-neutral-100" />
+      <div className="relative aspect-4/3 overflow-hidden bg-neutral-100" />
     );
   }
 
@@ -78,7 +78,7 @@ export function CardGallery({
 
   return (
     <div
-      className="card-gallery relative aspect-[4/3] overflow-hidden bg-neutral-100"
+      className="card-gallery relative aspect-4/3 overflow-hidden bg-neutral-100"
       onTouchStart={showControls ? onTouchStart : undefined}
       onTouchEnd={showControls ? onTouchEnd : undefined}
     >
@@ -94,7 +94,7 @@ export function CardGallery({
           // przez `.card-gallery` z `relative`.
           <div
             key={i}
-            className="relative w-full h-full flex-shrink-0"
+            className="relative w-full h-full shrink-0"
           >
             <Image
               src={img.url}

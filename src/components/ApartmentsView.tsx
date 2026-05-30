@@ -104,7 +104,7 @@ export function ApartmentsView({
           {/* Full-screen split-view: list panel (md+) + map (offset by header).
               Hover on a card highlights its pin; hover on a pin highlights
               the matching card and scrolls it into view. */}
-          <div className="absolute inset-0 pt-[52px]">
+          <div className="absolute inset-0 pt-13">
             <ApartmentsMapPanel
               apartments={apartments}
               searchCheckin={searchCheckin}

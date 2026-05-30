@@ -1016,7 +1016,7 @@ export function CheckoutForm({
               {/* Inline field error */}
               {invoiceFieldError && (
                 <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3">
-                  <AlertCircle size={14} className="text-red-500 mt-0.5 flex-shrink-0" />
+                  <AlertCircle size={14} className="text-red-500 mt-0.5 shrink-0" />
                   <p className="text-sm text-red-700">{invoiceFieldError.message}</p>
                 </div>
               )}
@@ -1037,7 +1037,7 @@ export function CheckoutForm({
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 flex items-start gap-3">
                 <Sparkles
                   size={20}
-                  className="text-emerald-600 flex-shrink-0 mt-0.5"
+                  className="text-emerald-600 shrink-0 mt-0.5"
                 />
                 <div className="flex-1">
                   <p className="text-sm font-semibold text-emerald-900">
@@ -1092,7 +1092,7 @@ export function CheckoutForm({
                   <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3">
                     <AlertCircle
                       size={14}
-                      className="text-red-500 mt-0.5 flex-shrink-0"
+                      className="text-red-500 mt-0.5 shrink-0"
                     />
                     <p className="text-xs text-red-700">{voucherError}</p>
                   </div>
@@ -1126,7 +1126,7 @@ export function CheckoutForm({
             <div className="mb-5 flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4">
               <AlertTriangle
                 size={20}
-                className="text-amber-600 flex-shrink-0 mt-0.5"
+                className="text-amber-600 shrink-0 mt-0.5"
               />
               <div className="text-sm text-amber-900 leading-relaxed">
                 <p className="font-semibold mb-1">
@@ -1167,7 +1167,7 @@ export function CheckoutForm({
                 <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3">
                   <AlertCircle
                     size={16}
-                    className="text-red-500 mt-0.5 flex-shrink-0"
+                    className="text-red-500 mt-0.5 shrink-0"
                   />
                   <div className="text-xs text-red-700">{stepError}</div>
                 </div>
@@ -1218,7 +1218,7 @@ export function CheckoutForm({
         <div className="rounded-2xl bg-white border border-neutral-200 overflow-hidden shadow-sm">
           {/* Apartment preview */}
           <div className="flex gap-3 p-4 border-b border-neutral-200">
-            <div className="relative w-20 h-20 rounded-lg overflow-hidden bg-neutral-100 flex-shrink-0">
+            <div className="relative w-20 h-20 rounded-lg overflow-hidden bg-neutral-100 shrink-0">
               {apartment.images[0]?.url && (
                 <Image
                   src={apartment.images[0].url}

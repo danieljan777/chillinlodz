@@ -153,7 +153,7 @@ export function ApartmentCard({
             ale widoczne — sekcja zielona w stylu "verified" buduje confidence
             klienta do direct booking. */}
         <div className="mt-3 pt-3 border-t border-neutral-100 flex items-center gap-1.5 text-xs text-emerald-700">
-          <ShieldCheck size={13} strokeWidth={2} className="flex-shrink-0" />
+          <ShieldCheck size={13} strokeWidth={2} className="shrink-0" />
           <span>Bezpłatna anulacja do 7 dni przed przyjazdem</span>
         </div>
       </div>
