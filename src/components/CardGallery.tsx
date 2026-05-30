@@ -9,6 +9,14 @@ interface CardGalleryProps {
   alt: string;
   /** Hard cap on how many images to render per card. Airbnb-style. */
   maxImages?: number;
+  /**
+   * Czy pierwsza fotografia tej karty jest LCP kandydatem.
+   * Przekazuj `true` TYLKO dla pierwszej karty na stronie — preloaduje
+   * jej zdjęcie. Pozostałe karty: `false` (domyślnie) → lazy load.
+   * Poprzedni bug: `priority={i===0}` na każdej karcie → ~20 eager preloadów
+   * jednocześnie → przeciążenie sieci, wyższy LCP zamiast niższego.
+   */
+  priorityFirst?: boolean;
 }
 
 /**
@@ -29,6 +37,7 @@ export function CardGallery({
   images,
   alt,
   maxImages = 5,
+  priorityFirst = false,
 }: CardGalleryProps) {
   const slides = images.slice(0, maxImages);
   const total = slides.length;
@@ -101,8 +110,8 @@ export function CardGallery({
               alt={img.caption || alt}
               fill
               sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 400px"
-              priority={i === 0}
-              loading={i === 0 ? "eager" : "lazy"}
+              priority={i === 0 && priorityFirst}
+              loading={i === 0 && priorityFirst ? "eager" : "lazy"}
               draggable={false}
               className="object-cover transition-transform duration-500 group-hover:scale-105 select-none"
             />

@@ -57,7 +57,7 @@ export function ApartmentsView({
       {/* Apartment grid — full width, more columns on bigger screens */}
       <div className="mx-auto max-w-7xl px-6 py-8 lg:px-8">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-          {apartments.map((apt) => (
+          {apartments.map((apt, idx) => (
             <ApartmentCard
               key={apt.id}
               apartment={apt}
@@ -65,6 +65,7 @@ export function ApartmentsView({
               searchCheckout={searchCheckout}
               searchGuests={searchGuests}
               stayInfo={priceByListingId?.[apt.id]}
+              priorityFirst={idx === 0}
             />
           ))}
         </div>

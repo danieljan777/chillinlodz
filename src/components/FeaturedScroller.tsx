@@ -97,12 +97,12 @@ export function FeaturedScroller({ apartments }: Props) {
         ref={scrollRef}
         className="featured-scroller flex gap-5 overflow-x-auto snap-x snap-mandatory pb-2"
       >
-        {apartments.map((apt) => (
+        {apartments.map((apt, idx) => (
           <div
             key={apt.id}
             className="flex-shrink-0 w-[85vw] sm:w-72 lg:w-[300px] snap-start"
           >
-            <ApartmentCard apartment={apt} />
+            <ApartmentCard apartment={apt} priorityFirst={idx === 0} />
           </div>
         ))}
       </div>

@@ -30,6 +30,9 @@ interface ApartmentCardProps {
   /** Gdy zdefiniowane (daty są wybrane), karta pokazuje TOTAL price
    *  zamiast "od X / noc". Liczone serwerowo z kalendarza Hostify. */
   stayInfo?: StayInfo;
+  /** Przekazywane do CardGallery — true tylko dla pierwszej karty na stronie
+   *  (LCP candidate). Preloaduje pierwsze zdjęcie tej karty. */
+  priorityFirst?: boolean;
 }
 
 export function ApartmentCard({
@@ -38,6 +41,7 @@ export function ApartmentCard({
   searchCheckout,
   searchGuests,
   stayInfo,
+  priorityFirst = false,
 }: ApartmentCardProps) {
   // Build the deep-link query string only if at least one filter is set.
   const qs = (() => {
@@ -57,7 +61,7 @@ export function ApartmentCard({
       {/* Image — swipeable mini-gallery (Airbnb-style: arrows on desktop hover,
           touch swipe on mobile, pagination dots, max 5 images per card). */}
       <div className="relative">
-        <CardGallery images={apartment.images} alt={apartment.name} />
+        <CardGallery images={apartment.images} alt={apartment.name} priorityFirst={priorityFirst} />
 
         {/* Plakietka "Wyróżniony" — top-right. Tylko gdy apartament spełnia
             próg ratingu + liczby recenzji. Brand-warm żeby wyglądało
