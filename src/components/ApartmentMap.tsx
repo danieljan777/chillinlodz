@@ -37,7 +37,7 @@ export function ApartmentMap({
   // Defensive: render a graceful fallback if config or data is missing.
   if (!apiKey || !lat || !lng) {
     return (
-      <div className="aspect-16/9 rounded-lg bg-neutral-100 flex items-center justify-center text-neutral-400 text-sm">
+      <div className="aspect-video rounded-lg bg-neutral-100 flex items-center justify-center text-neutral-400 text-sm">
         <div className="text-center">
           <MapPin size={32} className="mx-auto mb-2 text-neutral-300" />
           {!apiKey
@@ -51,7 +51,7 @@ export function ApartmentMap({
   const center = { lat, lng };
 
   return (
-    <div className="aspect-16/9 rounded-lg overflow-hidden bg-neutral-100">
+    <div className="aspect-video rounded-lg overflow-hidden bg-neutral-100">
       <APIProvider apiKey={apiKey}>
         <Map
           defaultCenter={center}
