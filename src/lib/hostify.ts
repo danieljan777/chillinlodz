@@ -165,7 +165,7 @@ export interface Listing {
    * Uzupełnia detekcję po słowach kluczowych w amenities (np. łóżeczko,
    * krzesełko) — jest bardziej wiarygodne bo pochodzi bezpośrednio od operatora.
    */
-  childrenAllowed: boolean;
+  childrenAllowed?: boolean;
   /**
    * Numer wpisu do polskiej ewidencji obiektów świadczących usługi hotelarskie
    * (UM Łodzi, od V/2026). Pobierany z `SLUG_TO_EVIDENCJA_NUMBER` per apartament.
