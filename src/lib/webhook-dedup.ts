@@ -164,6 +164,54 @@ export function hasProcessedSessionEventForBooking(bookingId: string): boolean {
 }
 
 /**
+ * Atomowo zarezerwuj prawo do stworzenia rezerwacji Hostify dla danego bookingId.
+ *
+ * Rozwiązuje race condition: Stripe wysyła checkout.session.completed i
+ * payment_intent.succeeded jednocześnie. Oba mają różne event.id, więc
+ * markEventReceived() ich nie deduplikuje. Jeśli oba dotrą zanim handler
+ * skończy pracę (okno = czas Hostify API call ~1-3s), oba workery Passenger
+ * mogą wywołać createHostifyReservation → dwie rezerwacje dla jednego klienta.
+ *
+ * SQLite serializuje zapisy — INSERT OR IGNORE na PRIMARY KEY booking_id
+ * gwarantuje że tylko jeden INSERT wygra niezależnie od liczby workerów.
+ *
+ * @returns true  — ten wątek wygrał INSERT → może wywołać Hostify
+ * @returns false — bookingId już zajęty przez inny event → pomiń Hostify
+ */
+export function claimBookingProcessing(
+  bookingId: string,
+  eventId: string,
+  eventType: string
+): boolean {
+  const db = getDb();
+  const result = db
+    .prepare(
+      `INSERT OR IGNORE INTO processed_bookings
+         (booking_id, event_id, event_type, processed_at)
+       VALUES (?, ?, ?, ?)`
+    )
+    .run(bookingId, eventId, eventType, Date.now());
+  return result.changes > 0;
+}
+
+/**
+ * Zapisz hostify_res_id po pomyślnym stworzeniu rezerwacji w Hostify.
+ * Uzupełnia rekord utworzony przez claimBookingProcessing().
+ *
+ * @param bookingId    Nasze bookingId (CHIL-YYYY-NNNNN)
+ * @param hostifyResId ID rezerwacji zwrócone przez Hostify API (może być null przy błędzie)
+ */
+export function setBookingHostifyId(
+  bookingId: string,
+  hostifyResId: string | number | null
+): void {
+  const db = getDb();
+  db.prepare(
+    `UPDATE processed_bookings SET hostify_res_id = ? WHERE booking_id = ?`
+  ).run(hostifyResId != null ? String(hostifyResId) : null, bookingId);
+}
+
+/**
  * Diagnostyka — agregat eventów z ostatnich N dni.
  * Przydatne do panelu admin oraz CLI sanity check po deploy.
  */

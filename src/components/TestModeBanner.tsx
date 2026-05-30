@@ -16,11 +16,11 @@ export function TestModeBanner() {
   if (!isTestMode) return null;
 
   return (
-    <div className="sticky top-[88px] md:top-24 z-40 bg-amber-100 border-b border-amber-300 text-amber-900 shadow-sm">
+    <div className="sticky top-22 md:top-24 z-40 bg-amber-100 border-b border-amber-300 text-amber-900 shadow-sm">
       <div className="mx-auto max-w-7xl px-4 py-3 flex items-center justify-center gap-2 text-center">
         <AlertTriangle
           size={16}
-          className="flex-shrink-0 text-amber-700 hidden sm:inline-block"
+          className="shrink-0 text-amber-700 hidden sm:inline-block"
         />
         <span className="text-xs md:text-sm leading-snug">
           <span className="font-semibold">Wersja testowa</span> — rezerwacje

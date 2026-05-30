@@ -21,7 +21,7 @@ import Database from "better-sqlite3";
 import path from "node:path";
 import fs from "node:fs";
 
-const DB_PATH = process.env.DB_PATH || path.resolve(process.cwd(), "data/app.db");
+const DB_PATH = process.env.DB_PATH || path.resolve(process.cwd(), "/home/vh15563/data/chillinlodz.db");
 
 // Upewnij się, że katalog rodzica istnieje.
 const dir = path.dirname(DB_PATH);
@@ -207,6 +207,34 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_bookings_legacy_pi ON bookings_legacy_meta(payment_intent_id);
 `);
 
+// ── Tabela: processed_bookings ────────────────────────────────────
+//
+// Atomowa blokada cross-event dla Hostify reservation create.
+//
+// Problem: Stripe wysyła dwa eventy jednocześnie dla każdej udanej płatności
+// Embedded Checkout: checkout.session.completed + payment_intent.succeeded.
+// Oba mają różne event.id → markEventReceived() ich nie deduplikuje.
+// Jeśli oba dotrą zanim którykolwiek handler skończy pracę (okno = czas
+// trwania createHostifyReservation, ~1-3s), oba workery Passengera mogą
+// wywołać Hostify → dwie rezerwacje dla tego samego klienta.
+//
+// Rozwiązanie: INSERT OR IGNORE na booking_id (PRIMARY KEY) przed
+// wywołaniem Hostify. SQLite serializuje zapisy — tylko jeden INSERT wygrywa,
+// drugi dostaje changes=0 i pomija Hostify. Race-free pod wieloma workerami.
+//
+// Kolumny event_id + event_type = audit trail: który event faktycznie
+// stworzył rezerwację (przydatne do debugowania duplikatów).
+// hostify_res_id uzupełniany po sukcesie createHostifyReservation().
+db.exec(`
+  CREATE TABLE IF NOT EXISTS processed_bookings (
+    booking_id      TEXT PRIMARY KEY,
+    hostify_res_id  TEXT,
+    event_id        TEXT NOT NULL,
+    event_type      TEXT NOT NULL,
+    processed_at    INTEGER NOT NULL
+  );
+`);
+
 // ────────────────────────────────────────────────────────────────────────
 // CANCELLED RESERVATIONS — lokalny cache ID anulowanych rezerwacji z Hostify
 // ────────────────────────────────────────────────────────────────────────
@@ -289,6 +317,28 @@ for (const col of earlyLateCols) {
   }
 }
 
+// ── Tabela: processed_bookings ────────────────────────────────────
+//
+// Atomowa blokada cross-event dla Hostify reservation create.
+// Race condition: checkout.session.completed + payment_intent.succeeded
+// docierają jednocześnie → oba workery Passenger mogą wejść do Hostify
+// zanim którykolwiek ustawi webhook_events.status='ok'.
+//
+// INSERT OR IGNORE na booking_id — tylko jeden INSERT wygra (SQLite serial writes).
+// Drugi dostanie changes=0 → pomija createHostifyReservation().
+//
+// Kolumna `event_id` + `event_type` to audit — który event faktycznie
+// stworzył rezerwację w Hostify (przydatne do debugowania).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS processed_bookings (
+    booking_id      TEXT PRIMARY KEY,
+    hostify_res_id  TEXT,
+    event_id        TEXT NOT NULL,
+    event_type      TEXT NOT NULL,
+    processed_at    INTEGER NOT NULL
+  );
+`);
+
 console.log("[init-db] Schema verified. Tables:");
 const tables = db
   .prepare(
@@ -303,10 +353,11 @@ const resetCount = db.prepare("SELECT COUNT(*) AS n FROM password_resets").get()
 const webhookCount = db.prepare("SELECT COUNT(*) AS n FROM webhook_events").get().n;
 const bookingSeq = db.prepare("SELECT year, last_seq FROM booking_sequence ORDER BY year").all();
 const legacyCount = db.prepare("SELECT COUNT(*) AS n FROM bookings_legacy_meta").get().n;
+const processedBookingsCount = db.prepare("SELECT COUNT(*) AS n FROM processed_bookings").get().n;
 console.log(
   `[init-db] Current state: ${userCount} users, ${voucherCount} vouchers, ` +
     `${resetCount} active resets, ${webhookCount} webhook events, ` +
-    `${legacyCount} legacy booking meta records`
+    `${legacyCount} legacy booking meta records, ${processedBookingsCount} processed bookings`
 );
 if (bookingSeq.length > 0) {
   bookingSeq.forEach(b => console.log(`[init-db]   booking_sequence ${b.year}: last_seq=${b.last_seq}`));

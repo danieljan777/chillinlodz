@@ -66,7 +66,7 @@ export function StripePaymentForm({
         <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3">
           <AlertCircle
             size={16}
-            className="text-red-500 mt-0.5 flex-shrink-0"
+            className="text-red-500 mt-0.5 shrink-0"
           />
           <div className="text-xs text-red-700">{error}</div>
         </div>

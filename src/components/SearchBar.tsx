@@ -257,7 +257,7 @@ export function SearchBar({
               >
                 <Minus size={14} />
               </button>
-              <span className="text-base font-medium text-neutral-800 min-w-[1.5rem] text-center tabular-nums">
+              <span className="text-base font-medium text-neutral-800 min-w-6 text-center tabular-nums">
                 {guests}
               </span>
               <button

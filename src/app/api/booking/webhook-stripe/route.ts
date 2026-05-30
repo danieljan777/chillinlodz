@@ -13,6 +13,8 @@ import {
   markEventReceived,
   markEventProcessed,
   hasProcessedSessionEventForBooking,
+  claimBookingProcessing,
+  setBookingHostifyId,
 } from "../../../../lib/webhook-dedup";
 import {
   fromStripeMetadata,
@@ -271,9 +273,33 @@ export async function POST(req: NextRequest) {
     }
 
     // LIVE MODE
+
+    // ── Atomowa blokada cross-event (race condition fix) ─────────────
+    // Chroni przed sytuacją gdy checkout.session.completed i payment_intent.succeeded
+    // docierają jednocześnie → oba workery Passengera weszłyby do createHostifyReservation.
+    // INSERT OR IGNORE na PRIMARY KEY booking_id — tylko jeden INSERT wygrywa.
+    // Drugi dostaje changes=0 → pomija Hostify i odpowiada 200 (Stripe nie retry'uje).
+    if (!claimBookingProcessing(meta.bookingId, event.id, event.type)) {
+      console.log(
+        `[stripe-webhook] booking ${meta.bookingId} już zarezerwowany przez inny event ` +
+          `(session ${session.id}) — cross-event race guard, skipping Hostify`,
+      );
+      markEventProcessed(
+        event.id,
+        "skipped",
+        `booking already claimed: ${meta.bookingId}`,
+      );
+      return NextResponse.json({
+        received: true,
+        skipped: "booking_already_claimed",
+        bookingId: meta.bookingId,
+      });
+    }
+
     let hostifyReservationId: string | number | null = null;
     try {
       hostifyReservationId = await createHostifyReservation(pseudoPi, meta);
+      setBookingHostifyId(meta.bookingId, hostifyReservationId);
     } catch (e) {
       const msg = (e as Error).message;
       console.error(
@@ -497,9 +523,34 @@ export async function POST(req: NextRequest) {
     }
 
     // LIVE MODE — actually provision the reservation in Hostify.
+
+    // ── Atomowa blokada cross-event (race condition fix) ─────────────
+    // Drugi poziom obrony po hasProcessedSessionEventForBooking() powyżej.
+    // Chroni przed edge case'em gdy oba eventy (session.completed + pi.succeeded)
+    // docierają JEDNOCZEŚNIE — session.completed nie zdążył ustawić status='ok'
+    // w webhook_events zanim pi.succeeded sprawdził hasProcessedSessionEventForBooking().
+    // INSERT OR IGNORE na PRIMARY KEY booking_id — tylko jeden INSERT wygrywa.
+    if (!claimBookingProcessing(meta.bookingId, event.id, event.type)) {
+      console.log(
+        `[stripe-webhook] PI ${pi.id} — booking ${meta.bookingId} już zarezerwowany ` +
+          `przez inny event (cross-event race guard), skipping Hostify`,
+      );
+      markEventProcessed(
+        event.id,
+        "skipped",
+        `booking already claimed: ${meta.bookingId}`,
+      );
+      return NextResponse.json({
+        received: true,
+        skipped: "booking_already_claimed",
+        bookingId: meta.bookingId,
+      });
+    }
+
     let hostifyReservationId: string | number | null = null;
     try {
       hostifyReservationId = await createHostifyReservation(pi, meta);
+      setBookingHostifyId(meta.bookingId, hostifyReservationId);
     } catch (e) {
       const msg = (e as Error).message;
       console.error(
