@@ -78,10 +78,15 @@ const FAMILY_KEYWORDS = [
 
 /** Self check-in — gość wchodzi sam (smart lock, key safe, kod). */
 const SELF_CHECKIN_KEYWORDS = [
-  "samodzielne zameldowanie", // dosłowny PL z Hostify
-  "samodzielne",
-  "self check",
+  "samodzielne zameldowanie", // dosłowny PL z Hostify ("self check-in")
+  "samodzielne",              // broad match na wszelkie warianty
+  "self check",               // na wypadek angielskiej nazwy w amenities
   "self-check",
+  "klawiatur",                // "Klawiatura kodowa" ← translateAmenity("keypad")
+  "inteligentny zamek",       // "Inteligentny zamek" ← translateAmenity("smartlock")
+  "skrytka",                  // "Skrytka na klucze" ← translateAmenity("lockbox")
+  // English fallbacks — działają gdy operator wpisał nazwę po angielsku
+  // i trafiła do apt.name (np. w nazwie lokalu):
   "keyless",
   "smart lock",
   "key safe",
@@ -111,6 +116,21 @@ const CITY_VIEW_KEYWORDS = [
 function hasAmenity(apt: Listing, keywords: string[]): boolean {
   const haystack = (apt.amenities.join(" ") + " " + apt.name).toLowerCase();
   return keywords.some((k) => haystack.includes(k));
+}
+
+// ── Pomocnicza odmiana polska ──────────────────────────────────
+// Reguła: nominativus pluralis gdy ostatnia cyfra to 2–4
+// ORAZ liczba nie jest z zakresu 11–19 (wyjątki: 12, 13, 14 → dopełniacz).
+// Przykłady: 1→"apartament", 2→"apartamenty", 5→"apartamentów",
+//            12→"apartamentów", 22→"apartamenty".
+function plApartment(n: number): string {
+  if (n === 1) return "apartament";
+  const lastTwo = n % 100;
+  const lastOne = n % 10;
+  if (lastOne >= 2 && lastOne <= 4 && !(lastTwo >= 11 && lastTwo <= 19)) {
+    return "apartamenty";
+  }
+  return "apartamentów";
 }
 
 /**
@@ -169,7 +189,11 @@ function matches(apt: Listing, active: Set<FilterId>): boolean {
   if (active.has("parking") && !hasAmenity(apt, PARKING_KEYWORDS)) return false;
   if (active.has("balcony") && !hasAmenity(apt, BALCONY_KEYWORDS)) return false;
   if (active.has("ac") && !hasAmenity(apt, AC_KEYWORDS)) return false;
-  if (active.has("family-friendly") && !hasAmenity(apt, FAMILY_KEYWORDS))
+  if (
+    active.has("family-friendly") &&
+    !apt.childrenAllowed &&
+    !hasAmenity(apt, FAMILY_KEYWORDS)
+  )
     return false;
   if (
     active.has("self-checkin") &&
@@ -306,7 +330,7 @@ export function ApartmentsBrowser({
             <p className="text-neutral-500 mb-6">
               Spróbuj zmienić daty lub liczbę gości
               {unfilteredCount
-                ? ` — w sumie mamy ${unfilteredCount} apartamentów w innych terminach.`
+                ? ` — w sumie mamy ${unfilteredCount} ${plApartment(unfilteredCount)} w innych terminach.`
                 : "."}
             </p>
             <a

@@ -160,6 +160,13 @@ export interface Listing {
    *  Pominięte w `getListings` żeby nie ładować ~600 recenzji w liście. */
   reviews?: BcomReview[];
   /**
+   * Czy apartament przyjmuje dzieci — pole `children_allowed` z Hostify API
+   * (1 = tak, 0 = nie). Używane przez filtr "Dla rodzin" w ApartmentsBrowser.
+   * Uzupełnia detekcję po słowach kluczowych w amenities (np. łóżeczko,
+   * krzesełko) — jest bardziej wiarygodne bo pochodzi bezpośrednio od operatora.
+   */
+  childrenAllowed: boolean;
+  /**
    * Numer wpisu do polskiej ewidencji obiektów świadczących usługi hotelarskie
    * (UM Łodzi, od V/2026). Pobierany z `SLUG_TO_EVIDENCJA_NUMBER` per apartament.
    *
@@ -210,6 +217,8 @@ interface HostifyListingRaw {
   service_pms?: number;
   min_nights?: number;
   max_nights?: number;
+  /** 1 = children allowed, 0 = not allowed. Hostify integer flag. */
+  children_allowed?: number;
   // populated only when include_related_objects=1 (single listing endpoint):
   photos?: {
     id: number;
@@ -739,6 +748,11 @@ function toListing(raw: HostifyListingRaw): Listing {
     cleaningFee: raw.cleaning_fee ?? 0,
     extraPersonFee: raw.extra_person ?? 0,
     currency: raw.currency || "PLN",
+    // children_allowed: 1 = dzieci dozwolone, 0 = niedozwolone.
+    // Używane przez filtr "Dla rodzin" — bardziej wiarygodne niż detekcja
+    // po słowach kluczowych w amenities (operatorzy często nie dodają
+    // udogodnień "family/kids friendly" mimo że przyjmują dzieci).
+    childrenAllowed: raw.children_allowed === 1,
     // Rating: pochodzi z fetchAllBcomRatings() w getListings/getListingBySlug,
     // który agreguje recenzje z Booking.com (skala 1-10 → znormalizowana do 1-5).
     // Jeśli brak BCom reviews dla tego listingu → undefined → karta ukrywa gwiazdkę.
