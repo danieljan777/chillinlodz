@@ -1,16 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
-import { MapPin, Shield, Star, Clock, Briefcase } from "lucide-react";
+import { Suspense } from "react";
+import { MapPin, Shield, Star, Clock } from "lucide-react";
 import { SearchBar } from "../components/SearchBar";
-import { ApartmentCard } from "../components/ApartmentCard";
-import { FeaturedScroller } from "../components/FeaturedScroller";
-import { getListings } from "../lib/hostify";
-import {
-  getStrictFeaturedListings,
-  getFeaturedListings,
-  getCrewApartments,
-} from "../lib/listing-badges";
+import { ApartmentsFeed } from "../components/ApartmentsFeed";
+import { ApartmentsSkeleton } from "../components/ApartmentsSkeleton";
 
 // Override domyślnego title z layout.tsx — strona główna ma być wprost
 // celowana w polskie słowa kluczowe ("Apartamenty Łódź", "wynajem
@@ -24,22 +19,6 @@ export const metadata: Metadata = {
 };
 
 export default async function HomePage() {
-  const apartments = await getListings();
-  // Wszystkie apartamenty które FAKTYCZNIE spełniają próg "Wyróżniony"
-  // (rating ≥9.0 + ≥20 opinii). Bez fallbacku — sekcja jest szczerze
-  // ograniczona do top apartamentów, ale za to dynamicznej długości.
-  const featured = getStrictFeaturedListings(apartments);
-  // Fallback gdy żaden nie kwalifikuje się (np. nowy listing bez opinii):
-  // pokazujemy 4 najlepiej ocenione żeby sekcja nie była pusta.
-  const featuredFinal = featured.length > 0
-    ? featured
-    : getFeaturedListings(apartments, 4);
-
-  // Apartamenty dla ekip pracowniczych — B2B segment. Targetuje ekipy
-  // które przyjeżdżają do Łodzi na delegacje / kontrakty. Pokazujemy
-  // tylko gdy ≥1 apartament spełnia próg 8+ osób.
-  const crewApartments = getCrewApartments(apartments);
-
   return (
     <>
       {/* ── Hero Section (clean white background) ──────────── */}
@@ -104,91 +83,13 @@ export default async function HomePage() {
         </div>
       </section>
 
-      {/* ── Featured Apartments ─────────────────────────── */}
-      <section className="py-20 md:py-28">
-        <div className="mx-auto max-w-7xl px-6 lg:px-8">
-          <div className="text-center mb-14">
-            <h2 className="text-3xl md:text-4xl text-brand-dark">
-              Wyróżnione apartamenty
-            </h2>
-            <p className="mt-4 text-neutral-500 max-w-xl mx-auto">
-              Najwyżej oceniane przez gości na Booking.com. Statystycznie
-              potwierdzona jakość — minimum 20 opinii i średnia 9.0/10.
-            </p>
-          </div>
-
-          {/* Horizontal scroller — pokazuje wszystkie wyróżnione apartamenty.
-              Touch swipe na mobile, strzałki nawigacyjne na desktop. */}
-          <FeaturedScroller apartments={featuredFinal} />
-
-          <div className="mt-12 text-center">
-            <Link
-              href="/apartamenty"
-              className="inline-block rounded-sm border border-brand-dark px-8 py-3 text-sm font-medium text-brand-dark transition-all hover:bg-brand-dark hover:text-white"
-            >
-              Zobacz wszystkie apartamenty
-            </Link>
-          </div>
-        </div>
-      </section>
-
-      {/* ── Crew Apartments — B2B segment ──────────────────
-          Apartamenty dla ekip pracowniczych — celuje w pracowników na
-          delegacjach, ekipy budowlane/instalatorskie, montażystów którzy
-          przyjeżdżają do Łodzi na kilka tygodni. Pokazuje się TYLKO gdy
-          mamy ≥1 apartament 8+ osób. */}
-      {crewApartments.length > 0 && (
-        <section className="bg-[#faf6f1] py-20 md:py-28">
-          <div className="mx-auto max-w-7xl px-6 lg:px-8">
-            <div className="text-center mb-14">
-              <div className="inline-flex items-center justify-center w-14 h-14 rounded-full bg-brand-warm/20 mb-5">
-                <Briefcase size={26} className="text-brand-warm" />
-              </div>
-              <h2 className="text-3xl md:text-4xl text-brand-dark">
-                Apartamenty dla ekip
-              </h2>
-              <p className="mt-4 text-neutral-500 max-w-2xl mx-auto leading-relaxed">
-                Komfortowe noclegi dla 8 lub więcej osób — idealne dla ekip
-                pracowniczych, monterów i delegacji firmowych przyjeżdżających
-                do Łodzi na kontrakty. Pełna kuchnia, parking, faktura VAT
-                — wszystko czego potrzebujesz na dłuższy pobyt.
-              </p>
-              <div className="mt-6 flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm text-neutral-600">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-brand-warm"></span>
-                  Faktura VAT
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-brand-warm"></span>
-                  Pełne wyposażenie kuchni
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-brand-warm"></span>
-                  Self check-in 24/7
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-brand-warm"></span>
-                  Rabaty na dłuższe pobyty
-                </span>
-              </div>
-            </div>
-
-            <FeaturedScroller apartments={crewApartments} />
-
-            <div className="mt-12 text-center">
-              <p className="text-sm text-neutral-500 mb-4">
-                Potrzebujesz indywidualnej oferty dla zespołu?
-              </p>
-              <Link
-                href="/kontakt"
-                className="inline-flex items-center gap-2 rounded-sm border border-brand-dark px-8 py-3 text-sm font-medium text-brand-dark transition-all hover:bg-brand-dark hover:text-white"
-              >
-                Zapytaj o ofertę grupową
-              </Link>
-            </div>
-          </div>
-        </section>
-      )}
+      {/* ── Featured + Crew Apartments (Suspense streaming) ──
+          ApartmentsFeed woła getListings() (Hostify API, ~3-4s cache miss).
+          Suspense pozwala wyrenderować h1 + hero natychmiast, a apartamenty
+          dochodzą streamem gdy dane wrócą — LCP element (h1) nie czeka. */}
+      <Suspense fallback={<ApartmentsSkeleton />}>
+        <ApartmentsFeed />
+      </Suspense>
 
       {/* ── About Section ───────────────────────────────── */}
       <section className="bg-neutral-50 py-20 md:py-28">
