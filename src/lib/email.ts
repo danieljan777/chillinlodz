@@ -1353,7 +1353,7 @@ interface BookingAdminEmailParams {
   };
   /** Stripe PaymentIntent ID `pi_*` — do linka Stripe + cockpit. */
   paymentIntentId: string;
-  /** Numer rezerwacji wygenerowany w create-intent (np. CHILL-2026-00042). */
+  /** Numer rezerwacji wygenerowany w create-checkout-session (np. CHILL-2026-00042). */
   bookingId: string;
   /** Banner "TEST MODE" + prefix [TEST] w subject. */
   isTestMode: boolean;

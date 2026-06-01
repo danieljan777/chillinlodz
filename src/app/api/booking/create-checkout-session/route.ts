@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import Stripe from "stripe";
 import { getCurrentUser, hashPassword, setSessionCookie } from "../../../../lib/auth";
 import { createWelcomeVoucherForUser, validateVoucher } from "../../../../lib/voucher";
@@ -23,6 +24,218 @@ import { getListingBySlug, isAvailable } from "../../../../lib/hostify";
  * Walidacja format email — identyczna jak w /api/auth/register dla spójności.
  */
 const isValidEmail = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MIN_NIGHTS = 1;
+const MAX_NIGHTS = 90;
+const CHECKOUT_ATTEMPT_TTL_MS = 30 * 60 * 1000;
+
+const trustedSiteUrl = () => {
+  const raw = process.env.SITE_URL || "https://chillinlodz.pl";
+  try {
+    const url = new URL(raw);
+    return `${url.protocol}//${url.host}`;
+  } catch {
+    return "https://chillinlodz.pl";
+  }
+};
+
+function isRealIsoDate(s: string): boolean {
+  if (!ISO_DATE_RE.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+function validateBasicBookingInput(
+  body: CheckoutSessionRequestBody,
+): NextResponse | null {
+  if (!isRealIsoDate(body.checkin) || !isRealIsoDate(body.checkout)) {
+    return NextResponse.json(
+      { error: "Daty muszą być w formacie YYYY-MM-DD.", code: "INVALID_DATE" },
+      { status: 400 },
+    );
+  }
+
+  const nights = calcNights(body.checkin, body.checkout);
+  if (nights < MIN_NIGHTS || nights > MAX_NIGHTS) {
+    return NextResponse.json(
+      {
+        error: `Długość pobytu musi wynosić od ${MIN_NIGHTS} do ${MAX_NIGHTS} nocy.`,
+        code: "INVALID_STAY_LENGTH",
+      },
+      { status: 400 },
+    );
+  }
+
+  if (!Number.isInteger(body.guests) || body.guests < 1) {
+    return NextResponse.json(
+      { error: "Liczba gości jest nieprawidłowa.", code: "INVALID_GUESTS" },
+      { status: 400 },
+    );
+  }
+
+  if (String(body.currency).toUpperCase() !== "PLN") {
+    return NextResponse.json(
+      { error: "Obsługiwana waluta rezerwacji to PLN.", code: "INVALID_CURRENCY" },
+      { status: 400 },
+    );
+  }
+
+  const cleaningFee = body.cleaning_fee ?? 0;
+  if (
+    !Number.isFinite(body.accommodation_price) ||
+    body.accommodation_price <= 0 ||
+    !Number.isFinite(cleaningFee) ||
+    cleaningFee < 0
+  ) {
+    return NextResponse.json(
+      { error: "Kwota rezerwacji jest nieprawidłowa.", code: "INVALID_PRICE" },
+      { status: 400 },
+    );
+  }
+
+  if (Number.isNaN(Date.parse(body.terms_accepted_at))) {
+    return NextResponse.json(
+      { error: "Brak prawidłowej daty akceptacji regulaminu.", code: "INVALID_TERMS_ACCEPTED_AT" },
+      { status: 400 },
+    );
+  }
+
+  return null;
+}
+
+interface CheckoutAttemptRow {
+  booking_id: string;
+  stripe_session_id: string | null;
+  client_secret: string | null;
+  status: "pending" | "ready" | "error";
+  created_at: number;
+}
+
+function ensureCheckoutAttemptsTable() {
+  getDb().exec(`
+    CREATE TABLE IF NOT EXISTS checkout_attempts (
+      attempt_key       TEXT PRIMARY KEY,
+      booking_id        TEXT NOT NULL,
+      stripe_session_id TEXT,
+      client_secret     TEXT,
+      status            TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'ready', 'error')),
+      error_msg         TEXT,
+      created_at        INTEGER NOT NULL,
+      updated_at        INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_checkout_attempts_created_at ON checkout_attempts(created_at);
+    CREATE INDEX IF NOT EXISTS idx_checkout_attempts_status ON checkout_attempts(status);
+  `);
+}
+
+function buildCheckoutAttemptKey(
+  body: CheckoutSessionRequestBody,
+  totalGr: number,
+): string {
+  const payload = {
+    site: "chillinlodz.pl",
+    listingId: String(body.listing_id),
+    slug: body.apartment_slug,
+    checkin: body.checkin,
+    checkout: body.checkout,
+    guests: body.guests,
+    email: body.guest.email.trim().toLowerCase(),
+    firstName: body.guest.firstName.trim(),
+    lastName: body.guest.lastName.trim(),
+    phone: body.guest.phone.trim().replace(/\s+/g, ""),
+    voucherCode: body.voucher_code?.trim().toUpperCase() || null,
+    createAccount: Boolean(body.createAccount),
+    earlyCheckinHours: body.earlyCheckinHours ?? 0,
+    lateCheckoutHours: body.lateCheckoutHours ?? 0,
+    invoice: body.invoice ?? null,
+    totalGr,
+  };
+
+  return createHash("sha256")
+    .update(JSON.stringify(payload))
+    .digest("hex")
+    .slice(0, 40);
+}
+
+function claimCheckoutAttempt(attemptKey: string):
+  | { kind: "new"; bookingId: string }
+  | { kind: "ready"; bookingId: string; sessionId: string; clientSecret: string }
+  | { kind: "pending"; bookingId: string } {
+  ensureCheckoutAttemptsTable();
+  const db = getDb();
+  const now = Date.now();
+  const bookingId = nextBookingId();
+  const insert = db
+    .prepare(
+      `INSERT OR IGNORE INTO checkout_attempts
+        (attempt_key, booking_id, status, created_at, updated_at)
+       VALUES (?, ?, 'pending', ?, ?)`,
+    )
+    .run(attemptKey, bookingId, now, now);
+
+  if (insert.changes === 1) return { kind: "new", bookingId };
+
+  const row = db
+    .prepare<[string], CheckoutAttemptRow>(
+      `SELECT booking_id, stripe_session_id, client_secret, status, created_at
+       FROM checkout_attempts WHERE attempt_key = ?`,
+    )
+    .get(attemptKey);
+
+  if (
+    row?.status === "ready" &&
+    row.stripe_session_id &&
+    row.client_secret &&
+    now - row.created_at < CHECKOUT_ATTEMPT_TTL_MS
+  ) {
+    return {
+      kind: "ready",
+      bookingId: row.booking_id,
+      sessionId: row.stripe_session_id,
+      clientSecret: row.client_secret,
+    };
+  }
+
+  if (row?.status === "pending" && now - row.created_at < CHECKOUT_ATTEMPT_TTL_MS) {
+    return { kind: "pending", bookingId: row.booking_id };
+  }
+
+  const freshBookingId = row?.status === "error" ? nextBookingId() : bookingId;
+  db.prepare(
+    `UPDATE checkout_attempts
+     SET booking_id = ?, stripe_session_id = NULL, client_secret = NULL,
+         status = 'pending', error_msg = NULL, created_at = ?, updated_at = ?
+     WHERE attempt_key = ?`,
+  ).run(freshBookingId, now, now, attemptKey);
+  return { kind: "new", bookingId: freshBookingId };
+}
+
+function markCheckoutAttemptReady(
+  attemptKey: string,
+  sessionId: string,
+  clientSecret: string,
+) {
+  getDb()
+    .prepare(
+      `UPDATE checkout_attempts
+       SET stripe_session_id = ?, client_secret = ?, status = 'ready',
+           error_msg = NULL, updated_at = ?
+       WHERE attempt_key = ?`,
+    )
+    .run(sessionId, clientSecret, Date.now(), attemptKey);
+}
+
+function markCheckoutAttemptError(attemptKey: string, errorMsg: string) {
+  getDb()
+    .prepare(
+      `UPDATE checkout_attempts
+       SET status = 'error', error_msg = ?, updated_at = ?
+       WHERE attempt_key = ?`,
+    )
+    .run(errorMsg.slice(0, 500), Date.now(), attemptKey);
+}
 
 /**
  * Server-side pricing fetch z Hostify — używa DOKŁADNIE tego samego endpointu
@@ -83,7 +296,7 @@ async function fetchHostifyPriceBreakdown(
 }
 
 /**
- * Request body — IDENTYCZNY jak w starym /api/booking/create-intent.
+ * Request body zgodny z checkoutowym formularzem rezerwacji.
  * Frontend (CheckoutForm) wysyła ten sam payload do nowego endpointu —
  * minimum zmian w UI, maksymalna stabilność.
  */
@@ -126,7 +339,7 @@ interface CheckoutSessionRequestBody {
 /**
  * POST /api/booking/create-checkout-session
  *
- * Migracja 2026-05-28: zastępuje /api/booking/create-intent.
+ * Migracja 2026-05-28: zastępuje dawny PaymentIntent flow.
  * Powód: BLIK nie jest wspierany w deferred PaymentIntent flow (potwierdzone
  * przez Stripe Support 2026-05-28). Embedded Checkout Sessions wspierają
  * BLIK + wallets (Apple Pay/Google Pay) out-of-the-box.
@@ -135,9 +348,8 @@ interface CheckoutSessionRequestBody {
  *       2026-05-28-migration-checkout-sessions.md
  *
  * Walidacja, voucher, account creation, early/late, Hostify re-check, override
- * STRIPE_LIVE_TEST_PRICE_PLN — wszystko BEZ ZMIAN vs create-intent. Jedyna
- * różnica: stripe.checkout.sessions.create() zamiast paymentIntents.create()
- * + line_items mapping.
+ * STRIPE_LIVE_TEST_PRICE_PLN — finalnie tworzy Stripe Checkout Session
+ * przez stripe.checkout.sessions.create() + line_items mapping.
  *
  * Returns: {
  *   clientSecret: string,  // dla <EmbeddedCheckoutProvider />
@@ -177,6 +389,9 @@ export async function POST(req: NextRequest) {
       { status: 400 },
     );
   }
+
+  const basicInputError = validateBasicBookingInput(body);
+  if (basicInputError) return basicInputError;
 
   const secretKey = process.env.STRIPE_SECRET_KEY;
   if (!secretKey) {
@@ -257,6 +472,16 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (body.guests > apartment.maxGuests) {
+    return NextResponse.json(
+      {
+        error: `Ten apartament przyjmuje maksymalnie ${apartment.maxGuests} gości.`,
+        code: "GUESTS_EXCEED_CAPACITY",
+      },
+      { status: 400 },
+    );
+  }
+
   // ── FAZA 1: server-side pricing verification ─────────────────────
   // Wywołujemy DOKŁADNIE ten sam Hostify endpoint co `/api/booking/price`
   // używany przez UI (BookingWidget), porównujemy z body. Tolerancja 1 grosz
@@ -294,6 +519,21 @@ export async function POST(req: NextRequest) {
         code: "PRICE_UNAVAILABLE",
       },
       { status: 409 },
+    );
+  }
+
+  const nights = calcNights(body.checkin, body.checkout);
+  if (serverPrice.nights !== nights) {
+    console.warn(
+      `[create-checkout-session] NIGHTS_MISMATCH: ` +
+        `client dates=${body.checkin}→${body.checkout} calc=${nights}, Hostify=${serverPrice.nights}`,
+    );
+    return NextResponse.json(
+      {
+        error: "Hostify zwrócił inną długość pobytu niż wybrane daty. Odśwież stronę i spróbuj ponownie.",
+        code: "NIGHTS_MISMATCH",
+      },
+      { status: 400 },
     );
   }
 
@@ -364,7 +604,7 @@ export async function POST(req: NextRequest) {
   // zaufanych danych.
   // ════════════════════════════════════════════════════════════════
 
-  // ── Utworzenie konta (Sub-faza #11) — identycznie jak create-intent ──
+  // ── Utworzenie konta (Sub-faza #11) ────────────────────────────────
   let createdUserId: number | undefined;
   let welcomeVoucherCode: string | undefined;
   let welcomeVoucherPercent: number | undefined;
@@ -448,7 +688,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // ── Walidacja vouchera (server-side) — identycznie jak create-intent ──
+  // ── Walidacja vouchera (server-side) ────────────────────────────────
   let discountGr = 0;
   let voucherCode: string | undefined;
   let voucherPercent: number | undefined;
@@ -501,10 +741,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // ── Early/Late check-in — identycznie jak create-intent ────────────
+  // ── Early/Late check-in ─────────────────────────────────────────────
   const earlyHours = body.earlyCheckinHours ?? 0;
   const lateHours = body.lateCheckoutHours ?? 0;
-  const nights = calcNights(body.checkin, body.checkout);
 
   let extrasGr = 0;
   let earlyCheckinGr = 0;
@@ -598,7 +837,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // ── #52E LIVE switch test override — identycznie jak create-intent ─
+  // ── #52E LIVE switch test override ─────────────────────────────────
   let totalGr =
     accommodationGr + cleaningFeeGr - discountGr + extrasGr;
   const overrideRaw = process.env.STRIPE_LIVE_TEST_PRICE_PLN;
@@ -626,7 +865,33 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const bookingId = nextBookingId();
+  const attemptKey = buildCheckoutAttemptKey(body, totalGr);
+  const attempt = claimCheckoutAttempt(attemptKey);
+  if (attempt.kind === "ready") {
+    console.log(
+      `[create-checkout-session] reused checkout attempt ${attemptKey} ` +
+        `booking=${attempt.bookingId} session=${attempt.sessionId}`,
+    );
+    return NextResponse.json({
+      clientSecret: attempt.clientSecret,
+      sessionId: attempt.sessionId,
+      bookingId: attempt.bookingId,
+      accountCreated: false,
+    });
+  }
+  if (attempt.kind === "pending") {
+    return NextResponse.json(
+      {
+        error:
+          "Płatność dla tej rezerwacji jest już przygotowywana. Odczekaj kilka sekund i spróbuj ponownie.",
+        code: "CHECKOUT_ATTEMPT_PENDING",
+        bookingId: attempt.bookingId,
+      },
+      { status: 409 },
+    );
+  }
+
+  const bookingId = attempt.bookingId;
 
   // ── Canonical metadata payload (schema v1.2) — identycznie ──────────
   const apartmentName = body.listing_name ?? `Apartament ${body.listing_id}`;
@@ -684,11 +949,13 @@ export async function POST(req: NextRequest) {
       console.warn(
         `[create-checkout-session] metadata validation failed: [${e.code}] ${e.field}: ${e.message}`,
       );
+      markCheckoutAttemptError(attemptKey, e.message);
       return NextResponse.json(
         { error: e.message, field: e.field, code: e.code },
         { status: 400 },
       );
     }
+    markCheckoutAttemptError(attemptKey, (e as Error).message);
     throw e;
   }
 
@@ -784,11 +1051,13 @@ export async function POST(req: NextRequest) {
       `[create-checkout-session] line items total mismatch: ` +
         `sum=${lineItemsTotalGr} vs totalGr=${totalGr} (booking ${bookingId})`,
     );
+    const error =
+      "Wewnętrzny błąd kalkulacji ceny. Skontaktuj się z nami, podając kod " +
+      bookingId;
+    markCheckoutAttemptError(attemptKey, error);
     return NextResponse.json(
       {
-        error:
-          "Wewnętrzny błąd kalkulacji ceny. Skontaktuj się z nami, podając kod " +
-          bookingId,
+        error,
       },
       { status: 500 },
     );
@@ -798,7 +1067,7 @@ export async function POST(req: NextRequest) {
   // Stripe podstawia {CHECKOUT_SESSION_ID} (literally — uppercase) za prawdziwe cs_xxx.
   // Strona sukcesu używa session_id żeby zweryfikować payment_status przed
   // pokazaniem confirmation (przeciwko fake URL manipulation).
-  const origin = req.headers.get("origin") || "https://chillinlodz.pl";
+  const origin = trustedSiteUrl();
   const returnUrl =
     `${origin}/rezerwacja/sukces` +
     `?session_id={CHECKOUT_SESSION_ID}` +
@@ -807,15 +1076,15 @@ export async function POST(req: NextRequest) {
   const stripe = new Stripe(secretKey);
 
   try {
-    // FAZA 3c (security 2026-05-30) — Stripe idempotency key.
+    // FAZA 3c (security 2026-05-30) — deterministyczny Stripe idempotency key.
     // Chroni przed:
     //   - Double-click "Zarezerwuj" w 0.5s → 2 sessions, 2 PI, możliwe 2 charge'y
     //   - Network retry (klient timeout, retry, server tworzy 2 sessions)
     // Stripe deduplikuje requests z tym samym idempotency key w okresie 24h
-    // i zwraca tę samą session zamiast tworzyć nową. bookingId jest unikalny
-    // per kliknięcie (z `nextBookingId()`), więc retry tej samej rezerwacji
-    // = ten sam key = ta sama session.
-    const idempotencyKey = `chillin-${bookingId}-create-session`;
+    // i zwraca tę samą session zamiast tworzyć nową. Klucz jest oparty o hash
+    // koszyka i danych gościa, a lokalna tabela checkout_attempts pilnuje
+    // żeby ten sam payload dostał ten sam bookingId/client_secret.
+    const idempotencyKey = `chillin-${attemptKey}-create-session`;
 
     const session = await stripe.checkout.sessions.create({
       // ui_mode embedded — checkout zagnieżdżony w naszej stronie (nie redirect).
@@ -868,11 +1137,15 @@ export async function POST(req: NextRequest) {
       console.error(
         `[create-checkout-session] Stripe returned session without client_secret: ${session.id}`,
       );
+      const error = "Stripe nie zwrócił client_secret. Spróbuj ponownie.";
+      markCheckoutAttemptError(attemptKey, error);
       return NextResponse.json(
-        { error: "Stripe nie zwrócił client_secret. Spróbuj ponownie." },
+        { error },
         { status: 502 },
       );
     }
+
+    markCheckoutAttemptReady(attemptKey, session.id, session.client_secret);
 
     // Legacy audit (tylko jeśli voucher) — zapis PO Stripe success, żeby nie
     // utworzyć rekordu dla Session której nie udało się stworzyć.
@@ -915,6 +1188,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (e) {
     const msg = (e as Error).message;
+    markCheckoutAttemptError(attemptKey, msg);
     console.error("[stripe] create-checkout-session failed:", msg);
     return NextResponse.json(
       { error: `Stripe error: ${msg}` },

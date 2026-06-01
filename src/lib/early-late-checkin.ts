@@ -9,7 +9,7 @@
  * ADR:  ../../Płatności Stripe/docs/decisions/2026-05-27-metadata-schema-v1.2.md
  *
  * USED BY:
- *   - src/app/api/booking/create-intent/route.ts (walidacja + doliczenie do totalGr)
+ *   - src/app/api/booking/create-checkout-session/route.ts (walidacja + doliczenie do totalGr)
  *   - src/app/api/booking/check-early-late/route.ts (FAZA 3 — availability check)
  *   - src/components/EarlyLateCheckinPicker.tsx (FAZA 5 — UI dropdowny)
  *   - src/components/CheckoutForm.tsx (FAZA 6 — integracja)

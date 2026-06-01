@@ -41,7 +41,7 @@ export const SCHEMA_VERSION = '1.2' as const;
  * Cena per godzina zależy od pojemności apartamentu:
  *   - maxGuests <= 6 → 50 zł/godz (TIER A)
  *   - maxGuests >  6 → 100 zł/godz (TIER B)
- * Walidacja tier pricing odbywa się po stronie create-intent (server zna apartmentMaxGuests
+ * Walidacja tier pricing odbywa się po stronie create-checkout-session (server zna apartmentMaxGuests
  * z Hostify lub apartments.ts). W schemie egzekwujemy tylko zakres 0-3 godzin.
  */
 export const EARLY_LATE_LIMITS = {
@@ -149,7 +149,7 @@ export interface RawBookingMetadata {
 
   // 4.9 Early/Late check-in (v1.2 — premium add-on chillinlodz)
   // Wszystkie pola opcjonalne. Default (gdy nie podane) = standardowy check-in 16:00 / check-out 11:00.
-  // Cena per godzina zależy od pojemności apartamentu (TIER A/B) — walidacja w API create-intent.
+  // Cena per godzina zależy od pojemności apartamentu (TIER A/B) — walidacja w API create-checkout-session.
   earlyCheckinHours?: number;           // 0-3 (max early 3h przed standard, default 0 = standard)
   earlyCheckinGr?: number;              // groszy, sanity check: = hours * pricePerHourGr
   lateCheckoutHours?: number;           // 0-3 (max late 3h po standard, default 0 = standard)

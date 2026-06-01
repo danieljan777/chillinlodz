@@ -856,7 +856,7 @@ type BcomRatingEntry = [
  *
  * Zamiast 31 API calls do Hostify, czytamy IDs z lokalnej SQLite tabeli
  * `cancelled_reservations` (1 SQL query, < 1ms). Tabela synchronizowana raz
- * dziennie przez vh.pl cron (3:00 noc, scripts/sync-cancelled-reservations.mjs).
+ * dziennie przez vh.pl cron (3:00 noc, scripts/sync-hostify-cache.mjs).
  *
  * Daily lag akceptowalny — recenzje anulowanych rezerwacji pojawiają się
  * w Hostify z opóźnieniem, 24h sync interval nie ma wpływu na UX.
@@ -871,7 +871,6 @@ function fetchCancelledReservationIds(): Set<number> {
     // Import dynamiczny — `./db` ciągnie better-sqlite3 (Node-only), nie chcemy
     // top-level import bo ten plik jest również używany w client code (Listing
     // type itp.). dynamic require działa tylko w server runtime.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { getDb } = require("./db") as typeof import("./db");
     const db = getDb();
     const rows = db
@@ -976,7 +975,7 @@ async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
     // przykładzie Wólczańska 222).
     //
     // Tabela `cancelled_reservations` synchronizowana raz dziennie przez vh.pl
-    // cron (scripts/sync-cancelled-reservations.mjs). Bez tego cache strony
+    // cron (scripts/sync-hostify-cache.mjs). Bez tego cache strony
     // ładowały się ~125s przez 31 API calls do Hostify. Teraz < 1ms.
     const cancelledReservationIds = fetchCancelledReservationIds();
     if (cancelledReservationIds.size > 0) {
@@ -992,7 +991,7 @@ async function _fetchAllBcomRatingsUncached(): Promise<BcomRatingEntry[]> {
       }
     } else {
       console.warn(
-        "[hostify] ⚠ cancelled_reservations DB pusta — uruchom scripts/sync-cancelled-reservations.mjs " +
+        "[hostify] ⚠ cancelled_reservations DB pusta — uruchom scripts/sync-hostify-cache.mjs " +
           "lub poczekaj na vh.pl cron 3:00 noc."
       );
     }
@@ -1135,7 +1134,6 @@ async function fetchAllBcomRatings(): Promise<
  */
 function fetchGuestNames(): Map<number, string> {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { getDb } = require("./db") as typeof import("./db");
     const db = getDb();
     const rows = db

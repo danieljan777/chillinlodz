@@ -30,7 +30,7 @@ import { upsertEarlyLateMeta } from "../../../../lib/bookings-legacy-meta";
 
 /**
  * Identyfikator strony — musi być identyczny z `SITE_ID` w
- * /api/booking/create-intent. Webhook akceptuje tylko PaymentIntenty
+ * /api/booking/create-checkout-session. Webhook akceptuje tylko płatności
  * stworzone z tej strony (sprawdza `metadata.site`).
  *
  * Zapobiega "wyciekowi" eventów między markami na tym samym koncie Stripe
@@ -490,7 +490,7 @@ export async function POST(req: NextRequest) {
     // Zapisujemy 6 pól z Stripe metadata (v1.2) do bookings_legacy_meta
     // dla cockpit display + refund logic. UPSERT — bezpieczny w obecności
     // Stripe retry (idempotent) i dla rezerwacji z voucherem (które już mają
-    // rekord z create-intent — wtedy UPDATE existing fields).
+    // rekord z create-checkout-session — wtedy UPDATE existing fields).
     //
     // Robimy PRZED ciężkimi operacjami (Hostify create, email) bo jest tani
     // (single SQL upsert) i wartość audyt ma niezależnie od czy reszta flow

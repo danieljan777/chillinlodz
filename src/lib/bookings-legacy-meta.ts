@@ -3,8 +3,8 @@
  * v1.1 (voucher_user_id, original_amount przed rabatem).
  *
  * Tabela `bookings_legacy_meta` zdefiniowana w scripts/init-db.mjs.
- * Zapisujemy w `/api/booking/create-intent` (idempotentny per próba — nie
- * w webhooku, który może się powtórzyć przez Stripe retry).
+ * Zapisujemy w `/api/booking/create-checkout-session` (nie w webhooku, który
+ * może się powtórzyć przez Stripe retry).
  *
  * Tylko rezerwacje z voucherem trafiają tu (~10% wolumenu chillinlodz).
  */
@@ -16,7 +16,7 @@ import { getDb } from './db';
  * `original_accommodation_gr` (zostawione na przyszłość, gdyby tabela
  * obsługiwała też rezerwacje bez vouchera). W #44 wstawiamy WYŁĄCZNIE
  * gdy voucher był użyty — wszystkie pola wymagane. Tight type =
- * świadome zawężenie zgodne z obecnym call site w `create-intent`.
+ * świadome zawężenie zgodne z obecnym call site w `create-checkout-session`.
  * Gdy zakres rozszerzy się o non-voucher logging — zrelaksuj do nullable.
  */
 export interface LegacyMetaRecord {
@@ -99,8 +99,8 @@ export interface EarlyLateMetaRecord {
  * Bezpieczne w obecności Stripe retry (idempotent przez `ON CONFLICT`).
  *
  * Pozwala na 2 scenariusze:
- *   A) Rezerwacja z voucherem + early/late: create-intent już INSERT z voucher fields,
- *      webhook potem UPDATE early/late fields.
+ *   A) Rezerwacja z voucherem + early/late: create-checkout-session już INSERT
+ *      z voucher fields, webhook potem UPDATE early/late fields.
  *   B) Rezerwacja bez vouchera + early/late: webhook INSERT z early/late + zero
  *      voucher fields.
  *

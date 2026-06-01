@@ -11,6 +11,7 @@ import {
   Receipt,
   Home,
   MessageCircle,
+  Clock,
 } from "lucide-react";
 
 /**
@@ -58,6 +59,8 @@ interface BookingDetails {
   guestFirstName?: string;
   paymentId: string;
   errorMessage?: string;
+  actualCheckinTime?: string;  // "HH:MM" — ustawione gdy early check-in
+  actualCheckoutTime?: string; // "HH:MM" — ustawione gdy late check-out
 }
 
 /**
@@ -139,6 +142,8 @@ async function fetchCheckoutSession(
       guestFirstName: md.guest_first_name || undefined,
       paymentId: piId,
       errorMessage: pi?.last_payment_error?.message,
+      actualCheckinTime: md.actualCheckinTime || undefined,
+      actualCheckoutTime: md.actualCheckoutTime || undefined,
     };
   } catch (e) {
     console.error("[sukces] failed to retrieve session:", e);
@@ -381,6 +386,36 @@ export default async function CheckoutSuccessPage({ searchParams }: PageProps) {
                     )}
                   </div>
                 </div>
+
+                {/* Early check-in / Late check-out — tylko gdy wybrane */}
+                {(details.actualCheckinTime || details.actualCheckoutTime) && (
+                  <div className="flex items-start gap-3">
+                    <Clock
+                      size={18}
+                      className="text-emerald-500 mt-0.5 flex-shrink-0"
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      {details.actualCheckinTime && details.actualCheckinTime !== "16:00" && (
+                        <div className="text-neutral-900">
+                          Check-in:{" "}
+                          <span className="font-medium">{details.actualCheckinTime}</span>
+                          <span className="text-xs text-emerald-600 ml-1.5">
+                            (wcześniejsze meldowanie)
+                          </span>
+                        </div>
+                      )}
+                      {details.actualCheckoutTime && details.actualCheckoutTime !== "11:00" && (
+                        <div className="text-neutral-900">
+                          Check-out:{" "}
+                          <span className="font-medium">{details.actualCheckoutTime}</span>
+                          <span className="text-xs text-emerald-600 ml-1.5">
+                            (późniejsze wymeldowanie)
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
                 {details.guests && (
                   <div className="flex items-center gap-3">
                     <Users

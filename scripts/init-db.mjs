@@ -10,7 +10,7 @@
  * uruchamiania wielokrotnie.
  *
  * Wymagana zmienna środowiskowa:
- *   DB_PATH = ścieżka do pliku .db (np. /home/USER/data/chillinlodz.db)
+ *   DB_PATH = ścieżka do pliku .db (domyślnie /home/vh15563/data/chillinlodz.db)
  *
  * WAŻNE: katalog wskazany w DB_PATH MUSI istnieć i być zapisywalny dla
  * usera, pod którym chodzi Node.js (CloudLinux LVE). Plik .db zostanie
@@ -21,7 +21,7 @@ import Database from "better-sqlite3";
 import path from "node:path";
 import fs from "node:fs";
 
-const DB_PATH = process.env.DB_PATH || path.resolve(process.cwd(), "/home/vh15563/data/chillinlodz.db");
+const DB_PATH = process.env.DB_PATH || "/home/vh15563/data/chillinlodz.db";
 
 // Upewnij się, że katalog rodzica istnieje.
 const dir = path.dirname(DB_PATH);
@@ -181,8 +181,8 @@ db.exec(`
 // ma (są chillinlodz-only, Pietryna nie ma userów ani voucherów), więc trzymamy
 // lokalnie. Pełen audit wszystkich rezerwacji (tabela `bookings`) wejdzie w #47.
 //
-// Zapisujemy w `create-intent` (NIE w webhook) — webhook może się powtórzyć
-// przez Stripe retry, a `create-intent` jest jednokrotne per próba płatności.
+// Zapisujemy w `create-checkout-session` (NIE w webhook) — webhook może się
+// powtórzyć przez Stripe retry, a utworzenie sesji jest jednokrotne per próba.
 // Tylko rezerwacje z voucherem trafiają tu (~10% wolumenu).
 //
 // Konwencje pól:
@@ -235,6 +235,31 @@ db.exec(`
   );
 `);
 
+// ── Tabela: checkout_attempts ─────────────────────────────────────
+//
+// Deterministyczna idempotencja tworzenia Stripe Checkout Session.
+// `attempt_key` jest hashem koszyka + danych gościa + dodatków. Przy retry lub
+// double-click w krótkim oknie API zwraca tę samą session/client_secret albo
+// blokuje równoległy request zanim powstaną dwie płatności.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS checkout_attempts (
+    attempt_key      TEXT PRIMARY KEY,
+    booking_id       TEXT NOT NULL,
+    stripe_session_id TEXT,
+    client_secret    TEXT,
+    status           TEXT NOT NULL DEFAULT 'pending'
+                     CHECK (status IN ('pending', 'ready', 'error')),
+    error_msg        TEXT,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+  );
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_checkout_attempts_created_at ON checkout_attempts(created_at);
+  CREATE INDEX IF NOT EXISTS idx_checkout_attempts_status ON checkout_attempts(status);
+`);
+
 // ────────────────────────────────────────────────────────────────────────
 // CANCELLED RESERVATIONS — lokalny cache ID anulowanych rezerwacji z Hostify
 // ────────────────────────────────────────────────────────────────────────
@@ -254,7 +279,7 @@ db.exec(`
 // w API Hostify z opóźnieniem, więc 24h sync interval nie wpływa na user
 // experience.
 //
-// Cron sync: scripts/sync-cancelled-reservations.mjs (run via vh.pl cron 0 3 * * *)
+// Cron sync: scripts/sync-hostify-cache.mjs (run via vh.pl cron 0 3 * * *)
 db.exec(`
   CREATE TABLE IF NOT EXISTS cancelled_reservations (
     id          INTEGER PRIMARY KEY,

@@ -12,11 +12,8 @@ import { CookieSettingsLink } from "../../components/CookieSettingsLink";
  * ║  launchem ZALECAM konsultację z prawnikiem specjalizującym się     ║
  * ║  w prawie ochrony danych (RODO).                                   ║
  * ║                                                                    ║
- * ║  Miejsca oznaczone {{TODO}} wymagają weryfikacji:                  ║
- * ║   - Pełny adres siedziby firmy                                     ║
- * ║   - Konkretne nazwy/lokalizacje serwerów                           ║
- * ║   - Numer KRS                                                      ║
- * ║   - Email do reklamacji RODO (kontakt@... lub osobny)              ║
+ * ║  Dokument zawiera produkcyjne wartości operacyjne portalu. Przed     ║
+ * ║  publicznym launchem nadal warto potwierdzić go z prawnikiem RODO.   ║
  * ╚════════════════════════════════════════════════════════════════════╝
  */
 
@@ -216,8 +213,9 @@ export default function PrivacyPolicyPage() {
                 płatności kartą, BLIK, Apple Pay, Google Pay
               </li>
               <li>
-                <strong>Hostify</strong> {/* TODO: kraj serwerów */} — system
-                zarządzania rezerwacjami (Property Management System)
+                <strong>Hostify</strong> (Europejski Obszar Gospodarczy lub
+                państwa trzecie z odpowiednimi zabezpieczeniami umownymi) —
+                system zarządzania rezerwacjami (Property Management System)
               </li>
               <li>
                 <strong>Resend Inc.</strong> (USA, z gwarancjami SCC) —
@@ -238,8 +236,8 @@ export default function PrivacyPolicyPage() {
                 internetowej
               </li>
               <li>
-                <strong>Biuro księgowe</strong> {/* TODO: nazwa biura */} —
-                w zakresie wystawiania faktur i rozliczeń
+                <strong>Biuro księgowe lub doradca podatkowy Operatora</strong>{" "}
+                — w zakresie wystawiania faktur i rozliczeń
               </li>
               <li>
                 <strong>Organy państwowe</strong> — wyłącznie gdy obowiązek
@@ -292,7 +290,7 @@ export default function PrivacyPolicyPage() {
                 poprawić nieprawidłowe lub niekompletne dane
               </li>
               <li>
-                <strong>Prawo usunięcia</strong> ("prawo do bycia zapomnianym",
+                <strong>Prawo usunięcia</strong> (&quot;prawo do bycia zapomnianym&quot;,
                 art. 17 RODO) — możesz zażądać usunięcia danych, gdy nie są
                 już niezbędne lub gdy wycofałeś zgodę
               </li>
@@ -336,7 +334,7 @@ export default function PrivacyPolicyPage() {
               >
                 kontakt@chillinlodz.pl
               </a>{" "}
-              z dopiskiem "RODO". Odpowiemy w terminie do 30 dni.
+              z dopiskiem &quot;RODO&quot;. Odpowiemy w terminie do 30 dni.
             </p>
           </Section>
 
@@ -427,7 +425,7 @@ export default function PrivacyPolicyPage() {
                 >
                   kontakt@chillinlodz.pl
                 </a>{" "}
-                (z dopiskiem "RODO")
+                (z dopiskiem &quot;RODO&quot;)
               </li>
               <li>
                 Telefon:{" "}

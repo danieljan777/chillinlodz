@@ -13,9 +13,9 @@ export default async function ReservationsPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
 
-  // TODO: integracja z Hostify API — pobranie rezerwacji po emailu gościa.
-  // Na razie placeholder, bo Hostify reservations endpoint wymaga dodatkowej
-  // implementacji w lib/hostify.ts (getReservationsByEmail).
+  // Świadomy placeholder: Hostify reservations endpoint nie daje dziś taniego
+  // filtrowania po emailu, więc nie pobieramy pełnej historii rezerwacji w SSR.
+  // Widok zostaje ukryty przed indeksacją i gotowy na przyszły lokalny cache.
   const reservations: never[] = [];
 
   return (

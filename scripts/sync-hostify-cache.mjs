@@ -21,7 +21,7 @@
  *   - vh.pl cron (3:00 noc):
  *       0 3 * * * cd ~/chillinlodz && \
  *         source ~/nodevenv/chillinlodz/24/bin/activate && \
- *         DB_PATH=~/data/chillinlodz.db \
+ *         DB_PATH=/home/vh15563/data/chillinlodz.db \
  *         node scripts/sync-hostify-cache.mjs \
  *         >> ~/logs/sync-hostify.log 2>&1
  *
@@ -63,7 +63,7 @@ const env = { ...loadEnvLocal(), ...process.env };
 
 const HOSTIFY_API_URL = env.HOSTIFY_API_URL || "https://api-rms.hostify.com";
 const HOSTIFY_API_KEY = env.HOSTIFY_API_KEY || "";
-const DB_PATH = env.DB_PATH || resolve(PROJECT_DIR, "data/app.db");
+const DB_PATH = env.DB_PATH || "/home/vh15563/data/chillinlodz.db";
 
 if (!HOSTIFY_API_KEY) {
   console.error("[sync] ❌ HOSTIFY_API_KEY not set");

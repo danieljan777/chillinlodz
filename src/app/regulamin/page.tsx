@@ -11,17 +11,8 @@ import { ArrowLeft } from "lucide-react";
  * ║  konsumenta. Przed publicznym launchem ZALECAM konsultację z       ║
  * ║  prawnikiem.                                                       ║
  * ║                                                                    ║
- * ║  Miejsca oznaczone {{TODO}} wymagają weryfikacji:                  ║
- * ║   - Pełny adres siedziby (§1)                                      ║
- * ║   - Numer KRS (§1)                                                 ║
- * ║   - Polityka anulowania — domyślne progi (§7) — DECYZJA BIZNESOWA: ║
- * ║     • do 7 dni przed: 100% zwrot                                   ║
- * ║     • 1-7 dni: 50% zwrot                                           ║
- * ║     • dzień przyjazdu/po: 0% zwrot                                 ║
- * ║   - Godziny check-in/check-out (§6) — domyślnie 16:00 / 11:00      ║
- * ║   - Kaucja (§6) — czy pobierasz, ile, kiedy                        ║
- * ║   - Polityka palenia (§6) — domyślnie zakaz, kara 500 zł           ║
- * ║   - Polityka zwierząt (§6) — domyślnie tylko po uzgodnieniu        ║
+ * ║  Dokument zawiera produkcyjne wartości operacyjne portalu. Przed     ║
+ * ║  publicznym launchem nadal warto potwierdzić go z prawnikiem.        ║
  * ╚════════════════════════════════════════════════════════════════════╝
  */
 
@@ -187,8 +178,10 @@ export default function RegulaminPage() {
                 </ul>
               </li>
               <li>
-                Cena nie obejmuje opłaty miejscowej (klimatycznej), jeśli
-                dotyczy. {/* TODO: sprawdź czy w Łodzi jest opłata */}
+                Na dzień publikacji Regulaminu Operator nie pobiera od Gości
+                odrębnej opłaty miejscowej za pobyt w Łodzi. Jeżeli obowiązek
+                poboru takiej opłaty zostanie wprowadzony przepisami prawa,
+                informacja o niej zostanie podana przed dokonaniem rezerwacji.
               </li>
               <li>
                 Płatności są obsługiwane przez zewnętrznego dostawcę
@@ -237,12 +230,10 @@ export default function RegulaminPage() {
             <ol className="list-decimal pl-6 space-y-3 my-4">
               <li>
                 <strong>Check-in:</strong> od godziny{" "}
-                {/* TODO: domyślnie 16:00 — sprawdź swoje preferencje */}
                 <strong>16:00</strong> w pierwszym dniu rezerwacji.
               </li>
               <li>
                 <strong>Check-out:</strong> do godziny{" "}
-                {/* TODO: domyślnie 11:00 */}
                 <strong>11:00</strong> w ostatnim dniu rezerwacji.
               </li>
               <li>
@@ -267,15 +258,12 @@ export default function RegulaminPage() {
                 <strong>Palenie</strong> wewnątrz apartamentów jest{" "}
                 <strong>całkowicie zabronione</strong>. W przypadku
                 stwierdzenia palenia, Operator obciąży Klienta opłatą
-                porządkową w wysokości{" "}
-                {/* TODO: typowo 500-1000 zł */}
-                <strong>500 zł</strong>.
+                porządkową w wysokości <strong>500 zł</strong>.
               </li>
               <li>
                 <strong>Zwierzęta domowe</strong> akceptowane są wyłącznie po
                 wcześniejszym uzgodnieniu z Operatorem i mogą wiązać się z
-                dodatkową opłatą za sprzątanie.{" "}
-                {/* TODO: lub: "nie są akceptowane" */}
+                dodatkową opłatą za sprzątanie.
               </li>
               <li>
                 Maksymalna liczba osób przebywających w apartamencie nie może

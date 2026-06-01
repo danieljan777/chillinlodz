@@ -136,20 +136,13 @@ const lodgingBusinessJsonLd = {
     latitude: 51.7592,
     longitude: 19.456,
   },
-  priceRange: "250 PLN - 750 PLN",
+  priceRange: "250 PLN - 1200 PLN",
   currenciesAccepted: "PLN",
   paymentAccepted: "Credit Card, BLIK, Apple Pay, Google Pay",
-  numberOfRooms: 20,
+  numberOfRooms: 22,
   starRating: {
     "@type": "Rating",
     ratingValue: "5",
-  },
-  aggregateRating: {
-    "@type": "AggregateRating",
-    ratingValue: "9.7",
-    bestRating: "10",
-    worstRating: "1",
-    ratingCount: "5000",
   },
   openingHoursSpecification: [
     {
@@ -170,10 +163,6 @@ const lodgingBusinessJsonLd = {
       opens: "10:00",
       closes: "16:00",
     },
-  ],
-  sameAs: [
-    "https://www.instagram.com/pietryna.apartments/",
-    "https://www.facebook.com/pietryna.apartments",
   ],
   vatID: "PL7272895210",
   taxID: "727-289-52-10",

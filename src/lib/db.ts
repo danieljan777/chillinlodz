@@ -6,8 +6,8 @@ import fs from "node:fs";
  * SQLite singleton.
  *
  * Konfiguracja przez env:
- *   DB_PATH = /home/USER/data/chillinlodz.db (na vh.pl)
- *           = ./data/app.db (lokalnie)
+ *   DB_PATH = /home/vh15563/data/chillinlodz.db (domyślnie na vh.pl)
+ *           = dowolna ścieżka podana jawnie w env
  *
  * Plik utworzy się automatycznie przy pierwszym połączeniu, ale schemat
  * tabel MUSI być zaaplikowany wcześniej przez `node scripts/init-db.mjs`.
@@ -17,7 +17,7 @@ import fs from "node:fs";
  */
 
 const DB_PATH =
-  process.env.DB_PATH || path.resolve(process.cwd(), "data/app.db");
+  process.env.DB_PATH || "/home/vh15563/data/chillinlodz.db";
 
 let _db: Database.Database | null = null;
 

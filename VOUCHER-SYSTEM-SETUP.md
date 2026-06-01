@@ -14,7 +14,7 @@ Pierwsze wdrożenie wymaga kilku kroków po stronie hostingu. Czasoprzecięcie ~
 - `src/app/{login,rejestracja}/page.tsx` — strony auth
 - `src/app/konto/{page,vouchers/page,rezerwacje/page}.tsx` — panel klienta
 - `src/components/{AuthForms,UserMenu}.tsx` — formularze + dropdown
-- Modyfikacje: `Header`, `CheckoutForm`, `create-intent`, `webhook-stripe`, `layout`, `robots`, `package.json`, `/rezerwacja/[slug]/page.tsx`
+- Modyfikacje: `Header`, `CheckoutForm`, `create-checkout-session`, `webhook-stripe`, `layout`, `robots`, `package.json`, `/rezerwacja/[slug]/page.tsx`
 
 ## Krok 1 — zmienne środowiskowe (.env.local)
 
@@ -207,7 +207,7 @@ Jeśli brakuje — sprawdź czy webhook w Stripe Dashboard (Developers → Webho
 
 **Bezpieczeństwo:**
 - JWT w HttpOnly cookie (niedostępny z JS)
-- Walidacja vouchera ZAWSZE server-side, nawet w `create-intent`
+- Walidacja vouchera ZAWSZE server-side, w `create-checkout-session`
 - Voucher przypisany do user_id — nie da się użyć cudzego kodu nawet po podsłuchaniu
 - Po `payment_intent.succeeded` voucher idzie w `status='used'` — nie da się go użyć ponownie
 

@@ -124,7 +124,7 @@ export default function ONasPage() {
             <p>
               Każdy z naszych apartamentów jest starannie wybrany i urządzony —
               od industrialnych loftów przy Piotrkowskiej, przez klimatyczne
-              studia na Księży Młynie, po nowoczesne penthouse'y z widokiem na
+              studia na Księży Młynie, po nowoczesne penthouse&apos;y z widokiem na
               panoramę miasta. Dbamy o każdy detal: od jakości pościeli, przez
               wyposażenie kuchni, po szybkie Wi-Fi i smart TV.
             </p>

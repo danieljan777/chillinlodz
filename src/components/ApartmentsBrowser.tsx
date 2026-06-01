@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, useCallback } from "react";
+import Link from "next/link";
 import { ApartmentsView } from "../components/ApartmentsView";
 import {
   FiltersBar,
@@ -333,12 +334,12 @@ export function ApartmentsBrowser({
                 ? ` — w sumie mamy ${unfilteredCount} ${plApartment(unfilteredCount)} w innych terminach.`
                 : "."}
             </p>
-            <a
+            <Link
               href="/apartamenty"
               className="inline-flex items-center gap-2 rounded-full bg-brand-dark px-6 py-3 text-sm font-medium text-white hover:bg-neutral-700 transition-colors"
             >
               Pokaż wszystkie apartamenty
-            </a>
+            </Link>
           </div>
         ) : (
           <div className="mx-auto max-w-2xl px-6 py-24 text-center">

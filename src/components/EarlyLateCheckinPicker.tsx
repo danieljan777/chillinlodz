@@ -32,7 +32,7 @@ import {
  *   Parent component (CheckoutForm / UnifiedCheckout) podaje props:
  *     - apartmentSlug, checkInDate, checkOutDate (z formularza dat)
  *     - onChange(earlyHours, lateHours, extrasGr) — callback do aktualizacji
- *       totalGr w parent + wysłanie tych pól w body create-intent
+ *       totalGr w parent + wysłanie tych pól w body create-checkout-session
  *
  * USED BY: CheckoutForm.tsx / UnifiedCheckout.tsx (FAZA 6)
  */
