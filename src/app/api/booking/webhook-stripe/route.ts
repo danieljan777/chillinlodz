@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
 import { markVoucherUsed } from "../../../../lib/voucher";
 import {
+  notifyNewBooking,
+  notifyStripePayment,
+  notifyEarlyLateCheckout,
+  notifyServerError,
+} from "../../../../lib/notifications/telegram";
+import {
   sendBookingConfirmationEmail,
   sendBookingRefundedEmail,
   sendRefundAdminEmail,
@@ -307,6 +313,14 @@ export async function POST(req: NextRequest) {
         e,
       );
 
+      // ── Telegram: alert o błędzie Hostify ─────────────────────────
+      notifyServerError({
+        location: `Stripe Webhook: checkout.session.completed → Hostify`,
+        error: msg,
+        stack: (e as Error).stack,
+        extra: { sessionId: session.id, bookingId: meta.bookingId },
+      }).catch(console.error);
+
       sendBookingAdminEmailSafe(pseudoPi, meta, {
         isTestMode: false,
         hostifyStatus: "failed",
@@ -342,6 +356,50 @@ export async function POST(req: NextRequest) {
       hostifyReservationId,
       sessionId: session.id,
     });
+
+    // ── Telegram: powiadomienie o nowej rezerwacji ─────────────────
+    notifyNewBooking({
+      guestName: meta.customerName || "Nieznany gość",
+      apartmentName: meta.apartmentName || "Nieznany apartament",
+      checkIn: typeof meta.checkin === "string" ? meta.checkin : "",
+      checkOut: typeof meta.checkout === "string" ? meta.checkout : "",
+      nights: (() => {
+        const ci = typeof meta.checkin === "string" ? meta.checkin : "";
+        const co = typeof meta.checkout === "string" ? meta.checkout : "";
+        return ci && co
+          ? Math.max(0, Math.round((new Date(co + "T00:00:00").getTime() - new Date(ci + "T00:00:00").getTime()) / (24 * 60 * 60 * 1000)))
+          : 0;
+      })(),
+      totalPrice: meta.totalGr / 100,
+      bookingSource: meta.site || "chillinlodz.pl",
+      bookingId: meta.bookingId,
+    }).catch(console.error);
+
+    // ── Telegram: early/late extras ────────────────────────────────
+    if ((meta.earlyCheckinHours ?? 0) > 0 || (meta.lateCheckoutHours ?? 0) > 0) {
+      if ((meta.earlyCheckinHours ?? 0) > 0) {
+        notifyEarlyLateCheckout({
+          guestName: meta.customerName || "Nieznany gość",
+          apartmentName: meta.apartmentName || "Nieznany apartament",
+          type: "early_checkin",
+          requestedTime: meta.actualCheckinTime ?? "—",
+          hours: meta.earlyCheckinHours ?? 0,
+          price: (meta.earlyCheckinGr ?? 0) / 100,
+          bookingId: meta.bookingId,
+        }).catch(console.error);
+      }
+      if ((meta.lateCheckoutHours ?? 0) > 0) {
+        notifyEarlyLateCheckout({
+          guestName: meta.customerName || "Nieznany gość",
+          apartmentName: meta.apartmentName || "Nieznany apartament",
+          type: "late_checkout",
+          requestedTime: meta.actualCheckoutTime ?? "—",
+          hours: meta.lateCheckoutHours ?? 0,
+          price: (meta.lateCheckoutGr ?? 0) / 100,
+          bookingId: meta.bookingId,
+        }).catch(console.error);
+      }
+    }
 
     markEventProcessed(event.id, "ok");
     return NextResponse.json({ received: true, sessionId: session.id });
@@ -558,6 +616,14 @@ export async function POST(req: NextRequest) {
         e,
       );
 
+      // ── Telegram: alert o błędzie Hostify (legacy PI path) ───────
+      notifyServerError({
+        location: `Stripe Webhook: payment_intent.succeeded → Hostify`,
+        error: msg,
+        stack: (e as Error).stack,
+        extra: { paymentIntentId: pi.id, bookingId: meta.bookingId },
+      }).catch(console.error);
+
       // PRZED return 500 — wyślij admin email z czerwonym warningiem
       // ("⚠ HOSTIFY FAIL — utwórz ręcznie!"), bo Stripe retry może zająć
       // minuty/godziny. Klient już zapłacił, kalendarz Hostify wolny —
@@ -596,6 +662,15 @@ export async function POST(req: NextRequest) {
       hostifyStatus: "ok",
       hostifyReservationId,
     });
+
+    // ── Telegram: powiadomienie o płatności (legacy PI path) ───────
+    notifyStripePayment({
+      guestName: meta.customerName || "Nieznany gość",
+      amount: meta.totalGr,
+      currency: meta.currency || "pln",
+      description: meta.apartmentName || "Rezerwacja",
+      paymentIntentId: pi.id,
+    }).catch(console.error);
 
     markEventProcessed(event.id, "ok");
     return NextResponse.json({ received: true });

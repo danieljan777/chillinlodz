@@ -3,6 +3,7 @@ import { getDb, type UserRow, toPublicUser } from "../../../../lib/db";
 import { hashPassword, setSessionCookie } from "../../../../lib/auth";
 import { createWelcomeVoucherForUser } from "../../../../lib/voucher";
 import { sendWelcomeEmail } from "../../../../lib/email";
+import { notifyNewCustomer } from "../../../../lib/notifications/telegram";
 
 interface RegisterBody {
   email?: string;
@@ -93,6 +94,15 @@ export async function POST(req: NextRequest) {
     voucherCode: voucher.code,
     voucherPercentage: voucher.percentage,
   }).catch((e) => console.error("[register] welcome email failed:", e));
+
+  // ── Telegram: powiadomienie o nowym kliencie (best-effort) ────────
+  notifyNewCustomer({
+    name: `${firstName} ${lastName}`,
+    email,
+    phone: phone ?? undefined,
+    registeredAt: new Date().toLocaleString("pl-PL", { timeZone: "Europe/Warsaw" }),
+    source: "formularz rejestracji",
+  }).catch((e) => console.error("[register] telegram notify failed:", e));
 
   return NextResponse.json({
     success: true,
