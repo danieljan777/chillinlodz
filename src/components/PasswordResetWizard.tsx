@@ -174,7 +174,7 @@ export function PasswordResetWizard() {
         {error && <ErrorAlert message={error} />}
         <div className="rounded-lg bg-neutral-50 border border-neutral-200 p-4 mb-2">
           <div className="flex items-start gap-3">
-            <Smartphone size={18} className="text-brand-warm mt-0.5 flex-shrink-0" />
+            <Smartphone size={18} className="text-brand-warm mt-0.5 shrink-0" />
             <div>
               <p className="text-sm text-neutral-800">
                 Wysłaliśmy kod SMS na numer{" "}
