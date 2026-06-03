@@ -167,6 +167,12 @@ export interface Listing {
    */
   childrenAllowed?: boolean;
   /**
+   * Czy apartament ma self check-in (lockbox, keypad, smartlock).
+   * Pochodzi z pola `check_in_option_category` w Hostify API.
+   * Automatycznie aktualizuje się gdy operator zmieni typ check-in w Hostify.
+   */
+  selfCheckin?: boolean;
+  /**
    * Numer wpisu do polskiej ewidencji obiektów świadczących usługi hotelarskie
    * (UM Łodzi, od V/2026). Pobierany z `SLUG_TO_EVIDENCJA_NUMBER` per apartament.
    *
@@ -219,6 +225,8 @@ interface HostifyListingRaw {
   max_nights?: number;
   /** 1 = children allowed, 0 = not allowed. Hostify integer flag. */
   children_allowed?: number;
+  /** Hostify check-in type: "lockbox" | "keypad" | "smartlock" | "doorman" | "host" | null */
+  check_in_option_category?: string | null;
   // populated only when include_related_objects=1 (single listing endpoint):
   photos?: {
     id: number;
@@ -753,6 +761,12 @@ function toListing(raw: HostifyListingRaw): Listing {
     // po słowach kluczowych w amenities (operatorzy często nie dodają
     // udogodnień "family/kids friendly" mimo że przyjmują dzieci).
     childrenAllowed: raw.children_allowed === 1,
+    // selfCheckin: pochodzi z pola check_in_option_category w Hostify API.
+    // Wartości oznaczające self check-in: "lockbox", "keypad", "smartlock".
+    // Pole jest dostępne w /listings/{id}/guest_guide (pobierane przez enrich).
+    selfCheckin: ["lockbox", "keypad", "smartlock"].includes(
+      (raw.check_in_option_category || "").toLowerCase()
+    ),
     // Rating: pochodzi z fetchAllBcomRatings() w getListings/getListingBySlug,
     // który agreguje recenzje z Booking.com (skala 1-10 → znormalizowana do 1-5).
     // Jeśli brak BCom reviews dla tego listingu → undefined → karta ukrywa gwiazdkę.

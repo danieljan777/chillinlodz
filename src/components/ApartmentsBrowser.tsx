@@ -77,28 +77,9 @@ const FAMILY_KEYWORDS = [
   "zabaw", // zabawki, plac zabaw
 ];
 
-/** Self check-in — gość wchodzi sam (smart lock, key safe, kod). */
-const SELF_CHECKIN_KEYWORDS = [
-  // ── Tłumaczenia PL z AMENITY_MAP w hostify.ts ────────────────────────
-  "samodzielne zameldowanie", // "Self check-in"
-  "samodzielne",              // broad match na wszelkie warianty PL
-  "klawiatur",                // "Klawiatura kodowa" ← "Keypad"
-  "inteligentny zamek",       // "Inteligentny zamek" ← "Smartlock"
-  "skrytka",                  // "Skrytka na klucze" ← "Lockbox"
-  "zameldowanie 24",          // "Zameldowanie 24/7" ← "24 hour check-in"
-  "domofon",                  // "Domofon" ← "Buzzer/wireless intercom"
-  // ── Angielskie nazwy Hostify bez tłumaczenia (fallback capitalised) ──
-  "self check",               // "Self check-in", "Self check in/check out"
-  "self-check",
-  "host checkin",             // "Host checkin"
-  "safety card",              // "Safety card" (karta z instrukcją dostępu)
-  // ── Dodatkowe angielskie warianty z nazwy lokalu ─────────────────────
-  "keyless",
-  "smart lock",
-  "key safe",
-  "lockbox",
-  "keypad",
-];
+// SELF_CHECKIN_KEYWORDS usunięte — filtr używa teraz apt.selfCheckin
+// które pochodzi z pola check_in_option_category w Hostify API (lockbox/keypad/smartlock).
+// Automatycznie aktualizuje się gdy operator zmieni typ check-in w Hostify.
 
 /** Sauna i jacuzzi — luxury feature, jeden chip dla obu. */
 const SAUNA_JACUZZI_KEYWORDS = [
@@ -203,11 +184,7 @@ function matches(apt: Listing, active: Set<FilterId>): boolean {
     !hasAmenity(apt, FAMILY_KEYWORDS)
   )
     return false;
-  if (
-    active.has("self-checkin") &&
-    !hasAmenity(apt, SELF_CHECKIN_KEYWORDS)
-  )
-    return false;
+  if (active.has("self-checkin") && !apt.selfCheckin) return false;
   if (
     active.has("sauna-jacuzzi") &&
     !hasAmenity(apt, SAUNA_JACUZZI_KEYWORDS)
