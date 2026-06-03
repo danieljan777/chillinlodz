@@ -697,15 +697,13 @@ function toListing(raw: HostifyListingRaw): Listing {
     if (lastSpace > 60) short = short.slice(0, lastSpace) + "…";
   }
 
-  // Map raw amenity entries → Polish labels, then dedupe (different raw names
-  // can translate to the same Polish label, e.g. "Coffee maker" + "Espresso-Machine"
-  // both → "Ekspres do kawy").
+  // Keep original English amenity names from Hostify (no translation).
+  // Filters in ApartmentsBrowser.tsx match against original names directly.
   const amenities: string[] = Array.from(
     new Set(
       (raw.amenities || [])
         .map((a) => a.name || a.title || "")
         .filter(Boolean)
-        .map(translateAmenity)
     )
   );
 
