@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
-import { Award } from "lucide-react";
 import { getListings, getStayInfo, type StayInfo } from "../../lib/hostify";
-import { ApartmentsBrowser } from "../../components/ApartmentsBrowser";
+import { ApartamentyClient } from "../../components/ApartamentyClient";
 import { SearchBar } from "../../components/SearchBar";
 import { ActiveFiltersBanner } from "../../components/ActiveFiltersBanner";
-import { FeaturedScroller } from "../../components/FeaturedScroller";
 import {
   getStrictFeaturedListings,
   getFeaturedListings,
@@ -121,62 +119,33 @@ export default async function ApartamentyPage({
         </div>
       </div>
 
-      {/* Sekcja "Wyróżnione" — pokazujemy TYLKO gdy brak active search.
-          Gdy gość filtruje po datach/gościach, listingi są ograniczone do
-          tych co pasują, więc featured-by-rating mogłyby wprowadzać szum
-          (np. wyróżniony apartament niedostępny w wybrane daty).
-          Horizontal scroller pokazuje WSZYSTKIE wyróżnione, niezależnie
-          od ich liczby — gość przewija swipe / arrows. */}
-      {!hasActiveSearch && allApartments.length > 0 && (() => {
+      {/* ApartamentyClient — client wrapper trzymający cały stan filtrów.
+          Renderuje w kolejności: FiltersBar (sticky) → Polecane → lista.
+          Sekcja "Polecane" jest ukryta gdy active search lub gdy gość
+          włączył jakikolwiek filtr (logika wewnątrz ApartamentyClient). */}
+      {(() => {
         const featuredStrict = getStrictFeaturedListings(allApartments);
         const featuredFinal = featuredStrict.length > 0
           ? featuredStrict
           : getFeaturedListings(allApartments, 4);
         return (
-          <section className="bg-neutral-50 border-b border-neutral-100">
-            <div className="mx-auto max-w-7xl px-6 py-10 lg:px-8">
-              <div className="flex items-center gap-2 mb-1">
-                <Award size={20} className="text-brand-warm" />
-                <h2 className="text-xl md:text-2xl font-medium text-brand-dark">
-                  Polecane przez gości
-                </h2>
-              </div>
-              <p className="text-sm text-neutral-500 mb-6">
-                Apartamenty z najwyższymi ocenami na Booking.com
-                {featuredStrict.length > 0 && (
-                  <span className="text-neutral-400">
-                    {" "}· {featuredStrict.length}{" "}
-                    {featuredStrict.length === 1
-                      ? "apartament"
-                      : featuredStrict.length < 5
-                        ? "apartamenty"
-                        : "apartamentów"}
-                  </span>
-                )}
-              </p>
-              <FeaturedScroller apartments={featuredFinal} />
-            </div>
-          </section>
+          <ApartamentyClient
+            apartments={filtered}
+            searchCheckin={datesValid ? checkin : undefined}
+            searchCheckout={datesValid ? checkout : undefined}
+            searchGuests={guests}
+            unfilteredCount={allApartments.length}
+            hasActiveSearch={hasActiveSearch}
+            priceByListingId={
+              priceByListingId
+                ? Object.fromEntries(priceByListingId)
+                : undefined
+            }
+            featuredApartments={featuredFinal}
+            showFeatured={!hasActiveSearch && allApartments.length > 0}
+          />
         );
       })()}
-
-      {/* Filters + list/map view (everything client-side).
-          We forward the date+guest context so apartment cards can deep-link
-          straight into a pre-filled BookingWidget. priceByListingId pozwala
-          kartom pokazać total price zamiast "od X / noc" gdy daty wybrane. */}
-      <ApartmentsBrowser
-        apartments={filtered}
-        searchCheckin={datesValid ? checkin : undefined}
-        searchCheckout={datesValid ? checkout : undefined}
-        searchGuests={guests}
-        unfilteredCount={allApartments.length}
-        hasActiveSearch={hasActiveSearch}
-        priceByListingId={
-          priceByListingId
-            ? Object.fromEntries(priceByListingId)
-            : undefined
-        }
-      />
     </div>
   );
 }
