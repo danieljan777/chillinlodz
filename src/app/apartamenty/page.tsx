@@ -121,19 +121,38 @@ export default async function ApartamentyPage({
         </div>
       </div>
 
-      {/* Sekcja "Wyróżnione" — pokazujemy TYLKO gdy brak active search.
+      {/* Filters + list/map view (everything client-side).
+          FiltersBar is sticky inside ApartmentsBrowser — must render first
+          so it's visible without scrolling on direct /apartamenty navigation.
+          We forward the date+guest context so apartment cards can deep-link
+          straight into a pre-filled BookingWidget. priceByListingId pozwala
+          kartom pokazać total price zamiast "od X / noc" gdy daty wybrane. */}
+      <ApartmentsBrowser
+        apartments={filtered}
+        searchCheckin={datesValid ? checkin : undefined}
+        searchCheckout={datesValid ? checkout : undefined}
+        searchGuests={guests}
+        unfilteredCount={allApartments.length}
+        hasActiveSearch={hasActiveSearch}
+        priceByListingId={
+          priceByListingId
+            ? Object.fromEntries(priceByListingId)
+            : undefined
+        }
+      />
+
+      {/* Sekcja "Wyróżnione" — pokazujemy TYLKO gdy brak active search i są wyniki.
+          Renderujemy PO ApartmentsBrowser, żeby FiltersBar (sticky) był zawsze
+          widoczny u góry strony bez scrollowania.
           Gdy gość filtruje po datach/gościach, listingi są ograniczone do
-          tych co pasują, więc featured-by-rating mogłyby wprowadzać szum
-          (np. wyróżniony apartament niedostępny w wybrane daty).
-          Horizontal scroller pokazuje WSZYSTKIE wyróżnione, niezależnie
-          od ich liczby — gość przewija swipe / arrows. */}
+          tych co pasują, więc featured-by-rating mogłyby wprowadzać szum. */}
       {!hasActiveSearch && allApartments.length > 0 && (() => {
         const featuredStrict = getStrictFeaturedListings(allApartments);
         const featuredFinal = featuredStrict.length > 0
           ? featuredStrict
           : getFeaturedListings(allApartments, 4);
         return (
-          <section className="bg-neutral-50 border-b border-neutral-100">
+          <section className="bg-neutral-50 border-t border-neutral-100">
             <div className="mx-auto max-w-7xl px-6 py-10 lg:px-8">
               <div className="flex items-center gap-2 mb-1">
                 <Award size={20} className="text-brand-warm" />
@@ -159,24 +178,6 @@ export default async function ApartamentyPage({
           </section>
         );
       })()}
-
-      {/* Filters + list/map view (everything client-side).
-          We forward the date+guest context so apartment cards can deep-link
-          straight into a pre-filled BookingWidget. priceByListingId pozwala
-          kartom pokazać total price zamiast "od X / noc" gdy daty wybrane. */}
-      <ApartmentsBrowser
-        apartments={filtered}
-        searchCheckin={datesValid ? checkin : undefined}
-        searchCheckout={datesValid ? checkout : undefined}
-        searchGuests={guests}
-        unfilteredCount={allApartments.length}
-        hasActiveSearch={hasActiveSearch}
-        priceByListingId={
-          priceByListingId
-            ? Object.fromEntries(priceByListingId)
-            : undefined
-        }
-      />
     </div>
   );
 }
