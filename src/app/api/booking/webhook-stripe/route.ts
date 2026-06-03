@@ -27,6 +27,11 @@ import {
   type RawBookingMetadata,
 } from "../../../../lib/stripe-metadata";
 import { upsertEarlyLateMeta } from "../../../../lib/bookings-legacy-meta";
+import {
+  insertBooking,
+  markBookingRefunded,
+  updateBookingHostifyId,
+} from "../../../../lib/bookings";
 
 /**
  * Identyfikator strony — musi być identyczny z `SITE_ID` w
@@ -302,10 +307,47 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // ── Zapis do lokalnej tabeli bookings ─────────────────────────────
+    // INSERT OR IGNORE — idempotent przy Stripe retry.
+    try {
+      insertBooking({
+        bookingId: meta.bookingId,
+        customerEmail: meta.customerEmail,
+        customerName: meta.customerName,
+        customerPhone: meta.customerPhone,
+        apartmentSlug: meta.apartmentSlug,
+        apartmentName: meta.apartmentName,
+        apartmentId: meta.apartmentId,
+        checkin: typeof meta.checkin === "string" ? meta.checkin : (meta.checkin as Date).toISOString().slice(0, 10),
+        checkout: typeof meta.checkout === "string" ? meta.checkout : (meta.checkout as Date).toISOString().slice(0, 10),
+        nights: meta.nights,
+        guests: meta.guests,
+        totalGr: meta.totalGr,
+        accommodationGr: meta.accommodationPriceGr,
+        cleaningFeeGr: meta.cleaningFeeGr ?? 0,
+        cityTaxGr: meta.cityTaxGr ?? 0,
+        discountGr: meta.discountGr ?? 0,
+        earlyHours: meta.earlyCheckinHours ?? 0,
+        lateHours: meta.lateCheckoutHours ?? 0,
+        earlyGr: meta.earlyCheckinGr ?? 0,
+        lateGr: meta.lateCheckoutGr ?? 0,
+        actualCheckin: meta.actualCheckinTime ?? null,
+        actualCheckout: meta.actualCheckoutTime ?? null,
+        voucherCode: meta.voucherCode,
+        voucherDiscountPct: meta.voucherDiscountPercent,
+        invoiceRequested: meta.invoiceRequested,
+        stripeSessionId: session.id,
+      });
+    } catch (e) {
+      console.error(`[stripe-webhook] insertBooking failed for ${meta.bookingId}:`, e);
+      // Nie przerywamy — brak wpisu w bookings to nie powód do zwrócenia 500 do Stripe
+    }
+
     let hostifyReservationId: string | number | null = null;
     try {
       hostifyReservationId = await createHostifyReservation(pseudoPi, meta);
       setBookingHostifyId(meta.bookingId, hostifyReservationId);
+      updateBookingHostifyId(meta.bookingId, String(hostifyReservationId));
     } catch (e) {
       const msg = (e as Error).message;
       console.error(
@@ -605,10 +647,46 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // ── Zapis do lokalnej tabeli bookings (legacy PI path) ────────────
+    // INSERT OR IGNORE — bezpieczne przy retry. Jeśli session.completed już
+    // zapisał ten booking, ten INSERT jest no-op.
+    try {
+      insertBooking({
+        bookingId: meta.bookingId,
+        customerEmail: meta.customerEmail,
+        customerName: meta.customerName,
+        customerPhone: meta.customerPhone,
+        apartmentSlug: meta.apartmentSlug,
+        apartmentName: meta.apartmentName,
+        apartmentId: meta.apartmentId,
+        checkin: typeof meta.checkin === "string" ? meta.checkin : (meta.checkin as Date).toISOString().slice(0, 10),
+        checkout: typeof meta.checkout === "string" ? meta.checkout : (meta.checkout as Date).toISOString().slice(0, 10),
+        nights: meta.nights,
+        guests: meta.guests,
+        totalGr: meta.totalGr,
+        accommodationGr: meta.accommodationPriceGr,
+        cleaningFeeGr: meta.cleaningFeeGr ?? 0,
+        cityTaxGr: meta.cityTaxGr ?? 0,
+        discountGr: meta.discountGr ?? 0,
+        earlyHours: meta.earlyCheckinHours ?? 0,
+        lateHours: meta.lateCheckoutHours ?? 0,
+        earlyGr: meta.earlyCheckinGr ?? 0,
+        lateGr: meta.lateCheckoutGr ?? 0,
+        actualCheckin: meta.actualCheckinTime ?? null,
+        actualCheckout: meta.actualCheckoutTime ?? null,
+        voucherCode: meta.voucherCode,
+        voucherDiscountPct: meta.voucherDiscountPercent,
+        invoiceRequested: meta.invoiceRequested,
+      });
+    } catch (e) {
+      console.error(`[stripe-webhook] insertBooking failed (PI path) for ${meta.bookingId}:`, e);
+    }
+
     let hostifyReservationId: string | number | null = null;
     try {
       hostifyReservationId = await createHostifyReservation(pi, meta);
       setBookingHostifyId(meta.bookingId, hostifyReservationId);
+      updateBookingHostifyId(meta.bookingId, String(hostifyReservationId));
     } catch (e) {
       const msg = (e as Error).message;
       console.error(
@@ -924,6 +1002,15 @@ export async function POST(req: NextRequest) {
       console.warn(
         `[stripe-webhook] EMAIL_ADMIN not configured — skipping admin ${isCancellation ? "cancellation" : "refund"} notification`
       );
+    }
+
+    // ── Aktualizacja statusu rezerwacji w tabeli bookings ─────────────
+    if (isFullRefund && meta.bookingId) {
+      try {
+        markBookingRefunded(meta.bookingId);
+      } catch (e) {
+        console.error(`[stripe-webhook] markBookingRefunded failed for ${meta.bookingId}:`, e);
+      }
     }
 
     markEventProcessed(event.id, "ok");

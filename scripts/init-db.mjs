@@ -364,6 +364,85 @@ db.exec(`
   );
 `);
 
+// ── Tabela: bookings ─────────────────────────────────────────────
+//
+// Kanoniczna tabela rezerwacji — uzupełniana przez webhook Stripe
+// (checkout.session.completed / payment_intent.succeeded).
+//
+// Dane są odpisem Stripe metadata (schema v1.2) zapisanym lokalnie,
+// co pozwala na odpytywanie historii rezerwacji użytkownika po emailu
+// BEZ wywoływania Stripe API przy każdym page loadzie.
+//
+// `status`:
+//   'paid'      — opłacona (domyślna po webhook)
+//   'refunded'  — zwrócona (UPDATE po charge.refunded)
+//   'cancelled' — anulowana manualnie (nieużywane, na przyszłość)
+//
+// `customer_email` — indeksowany, bo getBookingsByEmail() filtruje po nim.
+// Wszystkie kwoty w groszach (integer), jak w Stripe i stripe-metadata.ts.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS bookings (
+    booking_id          TEXT PRIMARY KEY,
+    customer_email      TEXT NOT NULL COLLATE NOCASE,
+    customer_name       TEXT NOT NULL,
+    customer_phone      TEXT,
+    apartment_slug      TEXT NOT NULL,
+    apartment_name      TEXT NOT NULL,
+    apartment_id        TEXT NOT NULL,
+    checkin             TEXT NOT NULL,
+    checkout            TEXT NOT NULL,
+    nights              INTEGER NOT NULL,
+    guests              INTEGER NOT NULL,
+    total_gr            INTEGER NOT NULL,
+    accommodation_gr    INTEGER NOT NULL,
+    cleaning_fee_gr     INTEGER NOT NULL DEFAULT 0,
+    city_tax_gr         INTEGER NOT NULL DEFAULT 0,
+    discount_gr         INTEGER NOT NULL DEFAULT 0,
+    early_hours         INTEGER NOT NULL DEFAULT 0,
+    late_hours          INTEGER NOT NULL DEFAULT 0,
+    early_gr            INTEGER NOT NULL DEFAULT 0,
+    late_gr             INTEGER NOT NULL DEFAULT 0,
+    actual_checkin      TEXT,
+    actual_checkout     TEXT,
+    voucher_code        TEXT,
+    voucher_discount_pct INTEGER,
+    invoice_requested   INTEGER NOT NULL DEFAULT 0,
+    hostify_res_id      TEXT,
+    stripe_session_id   TEXT,
+    status              TEXT NOT NULL DEFAULT 'paid'
+                        CHECK (status IN ('paid', 'refunded', 'cancelled')),
+    created_at          INTEGER NOT NULL
+  );
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_bookings_email ON bookings(customer_email);
+  CREATE INDEX IF NOT EXISTS idx_bookings_checkin ON bookings(checkin);
+  CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status);
+  CREATE INDEX IF NOT EXISTS idx_bookings_created_at ON bookings(created_at);
+`);
+
+// ── Migracja: tabela bookings może już istnieć na vh.pl bez nowych kolumn ─
+// Dodajemy brakujące kolumny idempotentnie (SQLite nie ma ADD COLUMN IF NOT EXISTS).
+const existingBookingCols = new Set(
+  db.pragma("table_info(bookings)").map((c) => c.name)
+);
+const bookingExtraCols = [
+  { name: "actual_checkin",       ddl: "actual_checkin TEXT" },
+  { name: "actual_checkout",      ddl: "actual_checkout TEXT" },
+  { name: "early_hours",          ddl: "early_hours INTEGER NOT NULL DEFAULT 0" },
+  { name: "late_hours",           ddl: "late_hours INTEGER NOT NULL DEFAULT 0" },
+  { name: "early_gr",             ddl: "early_gr INTEGER NOT NULL DEFAULT 0" },
+  { name: "late_gr",              ddl: "late_gr INTEGER NOT NULL DEFAULT 0" },
+  { name: "stripe_session_id",    ddl: "stripe_session_id TEXT" },
+];
+for (const col of bookingExtraCols) {
+  if (!existingBookingCols.has(col.name)) {
+    db.exec(`ALTER TABLE bookings ADD COLUMN ${col.ddl}`);
+    console.log(`[init-db] Migration: added column bookings.${col.name}`);
+  }
+}
+
 console.log("[init-db] Schema verified. Tables:");
 const tables = db
   .prepare(
