@@ -115,11 +115,10 @@ export default async function KontoPage({ searchParams }: PageProps) {
             } aktywnych · ${usedCount} wykorzystanych`}
           />
           <DashboardCard
-            href="#"
+            href="/konto/dane"
             icon={<UserIcon size={22} className="text-brand-warm" />}
             title="Dane kontaktowe"
-            description="Email, telefon, hasło"
-            comingSoon
+            description="Imię, nazwisko, telefon, hasło"
           />
         </div>
 

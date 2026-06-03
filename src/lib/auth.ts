@@ -119,3 +119,52 @@ export async function requireUser(): Promise<PublicUser> {
   }
   return user;
 }
+
+// ── Edycja profilu ───────────────────────────────────────────────
+
+/**
+ * Aktualizuje dane osobowe użytkownika (imię, nazwisko, telefon).
+ * Zwraca zaktualizowany PublicUser lub null jeśli user nie istnieje.
+ */
+export function updateUserProfile(
+  userId: number,
+  data: { firstName: string; lastName: string; phone?: string | null }
+): PublicUser | null {
+  const db = getDb();
+  db.prepare(`
+    UPDATE users
+    SET first_name = ?, last_name = ?, phone = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(
+    data.firstName.trim(),
+    data.lastName.trim(),
+    data.phone?.trim() || null,
+    userId
+  );
+  const row = db.prepare<[number], UserRow>("SELECT * FROM users WHERE id = ?").get(userId);
+  return row ? toPublicUser(row) : null;
+}
+
+/**
+ * Zmienia hasło użytkownika po weryfikacji starego.
+ * Zwraca: "ok" | "wrong_password" | "not_found"
+ */
+export async function changeUserPassword(
+  userId: number,
+  currentPassword: string,
+  newPassword: string
+): Promise<"ok" | "wrong_password" | "not_found"> {
+  const db = getDb();
+  const row = db.prepare<[number], UserRow>("SELECT * FROM users WHERE id = ?").get(userId);
+  if (!row) return "not_found";
+
+  const valid = await verifyPassword(currentPassword, row.password_hash);
+  if (!valid) return "wrong_password";
+
+  const newHash = await hashPassword(newPassword);
+  db.prepare(`
+    UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?
+  `).run(newHash, userId);
+
+  return "ok";
+}
