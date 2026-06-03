@@ -79,18 +79,25 @@ const FAMILY_KEYWORDS = [
 
 /** Self check-in — gość wchodzi sam (smart lock, key safe, kod). */
 const SELF_CHECKIN_KEYWORDS = [
-  "samodzielne zameldowanie", // dosłowny PL z Hostify ("self check-in")
-  "samodzielne",              // broad match na wszelkie warianty
-  "self check",               // na wypadek angielskiej nazwy w amenities
+  // ── Tłumaczenia PL z AMENITY_MAP w hostify.ts ────────────────────────
+  "samodzielne zameldowanie", // "Self check-in"
+  "samodzielne",              // broad match na wszelkie warianty PL
+  "klawiatur",                // "Klawiatura kodowa" ← "Keypad"
+  "inteligentny zamek",       // "Inteligentny zamek" ← "Smartlock"
+  "skrytka",                  // "Skrytka na klucze" ← "Lockbox"
+  "zameldowanie 24",          // "Zameldowanie 24/7" ← "24 hour check-in"
+  "domofon",                  // "Domofon" ← "Buzzer/wireless intercom"
+  // ── Angielskie nazwy Hostify bez tłumaczenia (fallback capitalised) ──
+  "self check",               // "Self check-in", "Self check in/check out"
   "self-check",
-  "klawiatur",                // "Klawiatura kodowa" ← translateAmenity("keypad")
-  "inteligentny zamek",       // "Inteligentny zamek" ← translateAmenity("smartlock")
-  "skrytka",                  // "Skrytka na klucze" ← translateAmenity("lockbox")
-  // English fallbacks — działają gdy operator wpisał nazwę po angielsku
-  // i trafiła do apt.name (np. w nazwie lokalu):
+  "host checkin",             // "Host checkin"
+  "safety card",              // "Safety card" (karta z instrukcją dostępu)
+  // ── Dodatkowe angielskie warianty z nazwy lokalu ─────────────────────
   "keyless",
   "smart lock",
   "key safe",
+  "lockbox",
+  "keypad",
 ];
 
 /** Sauna i jacuzzi — luxury feature, jeden chip dla obu. */

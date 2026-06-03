@@ -533,10 +533,12 @@ const AMENITY_TRANSLATIONS: Record<string, string> = {
   "lockbox": "Skrytka na klucze",
   "smartlock": "Inteligentny zamek",
   "self check-in": "Samodzielne zameldowanie",
+  "self check in/check out": "Samodzielne zameldowanie i wymeldowanie",
   "host checkin": "Powitanie przez gospodarza",
   "24 hour check-in": "Zameldowanie 24/7",
   "buzzer/wireless intercom": "Domofon",
   "keypad": "Klawiatura kodowa",
+  "safety card": "Karta bezpieczeństwa",
   "security camera at entrance": "Kamera przy wejściu",
   "security system": "System alarmowy",
 
