@@ -719,19 +719,19 @@ function toListing(raw: HostifyListingRaw): Listing {
     id: String(raw.id),
     name: raw.name || raw.nickname || `Apartament ${raw.id}`,
     // Slug z deklaratywnego mappingu (stabilny, niezależny od nazwy w Hostify),
-    // fallback do slugify() dla apartamentów spoza mappingu (np. nowych
-    // jeszcze nie wpisanych w SLUG_TO_HOSTIFY_ID). Patrz komentarz przy
-    // SLUG_TO_HOSTIFY_ID na górze pliku.
+    // fallback do slugify(nickname || name) + "-" + id dla nowych apartamentów
+    // spoza mappingu. Suffix ID gwarantuje unikalność nawet gdy dwa listingi
+    // mają identyczną nazwę (np. dwa "Targowa 53B") — nickname jest unikalny
+    // w Hostify, ale może być brzydki, więc bierzemy go jako bazę a ID jako
+    // disambiguator. Zero ręcznej konfiguracji przy nowych apartamentach.
     slug:
       HOSTIFY_ID_TO_SLUG[String(raw.id)] ||
-      slugify(raw.name || raw.nickname || `apartament-${raw.id}`),
+      `${slugify(raw.nickname || raw.name || "apartament")}-${raw.id}`,
     // Numer ewidencyjny per apartament (Sub-faza #9 — compliance UM Łodzi V/2026).
-    // Lookup po slug (już zresolwowany powyżej). Undefined gdy brak w mappingu.
+    // Lookup po slug (tylko dla apartamentów w mappingu — nowe dostaną undefined
+    // dopóki Daniel nie wpisze numeru w SLUG_TO_EVIDENCJA_NUMBER).
     evidencjaNumber:
-      SLUG_TO_EVIDENCJA_NUMBER[
-        HOSTIFY_ID_TO_SLUG[String(raw.id)] ||
-          slugify(raw.name || raw.nickname || `apartament-${raw.id}`)
-      ] || undefined,
+      SLUG_TO_EVIDENCJA_NUMBER[HOSTIFY_ID_TO_SLUG[String(raw.id)]] || undefined,
     description: longDesc || raw.name || "",
     shortDescription: short || raw.nickname || "",
     address: {
