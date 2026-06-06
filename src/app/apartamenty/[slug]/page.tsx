@@ -190,6 +190,19 @@ export default async function ApartmentPage({ params }: PageProps) {
               )}
             </div>
 
+            {/* Booking Widget — tylko mobile, desktop ma go w prawej kolumnie */}
+            <div className="lg:hidden py-8 border-b border-neutral-100">
+              <Suspense
+                fallback={
+                  <div className="rounded-xl border border-neutral-200 bg-white p-6 text-sm text-neutral-400">
+                    Ładowanie kalendarza…
+                  </div>
+                }
+              >
+                <BookingWidget apartment={apartment} />
+              </Suspense>
+            </div>
+
             {/* Description — z toggle "Czytaj więcej" gdy opis jest długi */}
             <div className="py-8 border-b border-neutral-100">
               <h2 className="text-2xl text-brand-dark mb-4">
@@ -270,7 +283,7 @@ export default async function ApartmentPage({ params }: PageProps) {
           {/* Right — Booking Widget. ID="booking-widget" jest używany przez
               MobileBookingBar do (a) IntersectionObserver — chowanie paska
               gdy widget już widoczny, (b) smooth scroll z paska na klik. */}
-          <div id="booking-widget" className="lg:col-span-1 scroll-mt-24">
+          <div id="booking-widget" className="lg:col-span-1 scroll-mt-24 hidden lg:block">
             <Suspense
               fallback={
                 <div className="rounded-xl border border-neutral-200 bg-white p-6 text-sm text-neutral-400">
