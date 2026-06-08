@@ -124,7 +124,7 @@ export async function sendWelcomeEmail(p: WelcomeEmailParams): Promise<boolean> 
           Voucher jest jednorazowy i przypisany do Twojego konta.
           Nie udostępniaj tego kodu osobom trzecim.
           <br /><br />
-          Chill In Łódź sp. z o.o. · ul. Piotrkowska, Łódź<br />
+          Chill In Łódź sp. z o.o. · ul. Zygmunta Lorentza 4 lok. 19, 91-083 Łódź<br />
           <a href="https://chillinlodz.pl" style="color:#9e8e7e">chillinlodz.pl</a>
         </p>
       </div>
@@ -193,7 +193,7 @@ export async function sendPasswordResetEmail(
           Jeśli to nie Ty prosiłeś o reset hasła, zignoruj tę wiadomość —
           Twoje hasło pozostanie bez zmian.
           <br /><br />
-          Chill In Łódź sp. z o.o. · ul. Piotrkowska, Łódź<br />
+          Chill In Łódź sp. z o.o. · ul. Zygmunta Lorentza 4 lok. 19, 91-083 Łódź<br />
           <a href="https://chillinlodz.pl" style="color:#9e8e7e">chillinlodz.pl</a>
         </p>
       </div>
@@ -573,7 +573,7 @@ export async function sendBookingRefundedEmail(
         <p style="font-size:11px;color:#a3a3a3;line-height:1.6;margin:0">
           Numer zwrotu: <span style="font-family:monospace">${escapeHtml(p.refundId)}</span><br>
           Chill In Łódź sp. z o.o. · NIP 727-289-52-10<br>
-          ul. Piotrkowska, Łódź<br>
+          ul. Zygmunta Lorentza 4 lok. 19, 91-083 Łódź<br>
           <a href="https://chillinlodz.pl" style="color:#9e8e7e">chillinlodz.pl</a>
         </p>
       </div>
@@ -752,7 +752,7 @@ export async function sendBookingCancelledEmail(
         <p style="font-size:11px;color:#a3a3a3;line-height:1.6;margin:0">
           Numer zwrotu: <span style="font-family:monospace">${escapeHtml(p.refundId)}</span><br>
           Chill In Łódź sp. z o.o. · NIP 727-289-52-10<br>
-          ul. Piotrkowska, Łódź<br>
+          ul. Zygmunta Lorentza 4 lok. 19, 91-083 Łódź<br>
           <a href="https://chillinlodz.pl" style="color:#9e8e7e">chillinlodz.pl</a>
         </p>
       </div>
