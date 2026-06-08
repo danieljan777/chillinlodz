@@ -44,8 +44,22 @@ export async function sendSms(
     return { ok: true };
   }
 
-  // SMSAPI oczekuje numeru bez znaków specjalnych: "48600123456"
-  const phone = to.replace(/[^\d]/g, "");
+  // SMSAPI oczekuje PEŁNEGO numeru międzynarodowego bez znaków specjalnych:
+  // "48600123456" (kod kraju 48 + 9 cyfr). W bazie numery są zapisywane
+  // dokładnie tak, jak użytkownik je wpisał przy rejestracji (zob.
+  // register/route.ts: `(body.phone || "").trim() || null` — bez normalizacji),
+  // czyli zwykle w formacie krajowym bez prefiksu, np. "602663248" albo
+  // "602 663 248". Normalizujemy do formatu SMSAPI PRZED walidacją długości
+  // i wysyłką — inaczej każdy polski numer bez "+48" odpada tu jako
+  // "Nieprawidłowy numer telefonu", NIGDY nie trafiając do SMSAPI.
+  let phone = to.replace(/[^\d]/g, "");
+  if (phone.length === 9) {
+    // Polski numer komórkowy bez kodu kraju → dopisz "48".
+    phone = `48${phone}`;
+  } else if (phone.startsWith("0048")) {
+    // Ktoś wpisał "0048..." zamiast "+48..." → usuń nadmiarowe zero.
+    phone = phone.slice(2);
+  }
   if (phone.length < 11) {
     return { ok: false, error: "Nieprawidłowy numer telefonu" };
   }
