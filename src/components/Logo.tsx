@@ -46,6 +46,21 @@ export function Logo({
         width={1600}
         height={900}
         priority
+        // BEZ `sizes` Next.js zakłada, że obraz wyświetla się na pełną
+        // szerokość `width` (1600px) i dobiera najmniejszy bucket z
+        // `deviceSizes` ≥ 1600 — czyli 1920px. Realnie logo renderuje się
+        // tu przy ~100-114px (h-14/md:h-16 w-auto, proporcja 16:9 →
+        // 56-64px wysokości × 1,78). Efekt: serwer dostawał żądanie
+        // wygenerowania obrazu 1920px — UPSCALE z 1600px źródła — w
+        // formacie AVIF (najdroższy do enkodowania, zob. next.config
+        // images.formats). Na vh.pl ta operacja wisiała w nieskończoność
+        // (status `pending`, request nigdy się nie kończy) → dokładnie
+        // objaw zgłoszony 2026-06-08: "strona ciągle się wczytuje, logo
+        // się nie wyświetla". `sizes="120px"` mówi Next.js prawdę o
+        // realnym rozmiarze renderowania → wybiera mały bucket z
+        // `imageSizes` (128px) → trywialne, natychmiastowe enkodowanie
+        // zamiast kosztownego upscale+AVIF dla obrazu 15× za dużego.
+        sizes="120px"
         className={className}
       />
     );
@@ -58,6 +73,10 @@ export function Logo({
       width={1600}
       height={735}
       priority
+      // Patrz obszerny komentarz przy wariancie z taglinem wyżej — ten sam
+      // mechanizm (brak `sizes` → żądanie 1920px zamiast realnych ~100px,
+      // upscale + AVIF, hang na vh.pl) dotyczy też tego wariantu.
+      sizes="120px"
       className={className}
     />
   );
