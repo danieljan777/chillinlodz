@@ -108,10 +108,13 @@ export function createReset(
   for (let attempt = 0; attempt < 5; attempt++) {
     codeOrToken = method === "sms" ? randomDigits(6) : randomToken(24);
     try {
-      const expiresAt = new Date(Date.now() + RESET_TTL_MS)
-        .toISOString()
-        .replace("T", " ")
-        .slice(0, 19);
+      // WAŻNE: zachowujemy pełny format ISO 8601 z sufiksem "Z" (UTC).
+      // Wcześniej `.replace("T"," ").slice(0,19)` obcinało znacznik strefy,
+      // przez co `new Date(reset.expires_at)` w verifyReset() parsował string
+      // jako CZAS LOKALNY serwera zamiast UTC — przy Europe/Warsaw (UTC+2 latem)
+      // dawało to różnicę ~2h, więc 15-minutowy kod wydawał się wygasły
+      // natychmiast po utworzeniu. "Z" usuwa wszelką niejednoznaczność.
+      const expiresAt = new Date(Date.now() + RESET_TTL_MS).toISOString();
 
       // W jednej transakcji: invaliduj stare aktywne + insert nowy.
       const tx = db.transaction(() => {
