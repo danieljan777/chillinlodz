@@ -1,5 +1,15 @@
 import type { Metadata } from "next";
-import { getListings, getStayInfo, type StayInfo } from "../../lib/hostify";
+import {
+  getListings,
+  getStayInfo,
+  getGroupAvailability,
+  type StayInfo,
+} from "../../lib/hostify";
+import {
+  effectiveMaxGuests,
+  findGroupByLeadingId,
+  unitsForGuests,
+} from "../../lib/multi-unit";
 import { ApartamentyClient } from "../../components/ApartamentyClient";
 import { SearchBar } from "../../components/SearchBar";
 import { ActiveFiltersBanner } from "../../components/ActiveFiltersBanner";
@@ -50,8 +60,12 @@ export default async function ApartamentyPage({
   const allApartments = await getListings();
 
   // Step 2 — narrow by guest capacity (cheap, no network).
+  // Multi-Unit: leader grupy mieści liczba_jednostek × maxGuests (gość może
+  // wziąć kilka identycznych studiów), więc np. 7 osób dalej go znajduje.
   let filtered = guests
-    ? allApartments.filter((apt) => apt.maxGuests >= guests)
+    ? allApartments.filter(
+        (apt) => effectiveMaxGuests(apt.id, apt.maxGuests) >= guests,
+      )
     : allApartments;
 
   // Step 3 — narrow by availability + compute total stay price.
@@ -62,20 +76,55 @@ export default async function ApartamentyPage({
   // pokazać "X PLN za 3 noce" zamiast "od X / noc".
   let priceByListingId: Map<string, StayInfo> | undefined;
   if (datesValid && checkin && checkout) {
-    const stays = await Promise.all(
-      filtered.map((apt) =>
-        getStayInfo(apt.id, apt.basePrice, apt.cleaningFee, checkin, checkout)
-      )
+    const ci = checkin;
+    const co = checkout;
+    const results = await Promise.all(
+      filtered.map(async (apt) => {
+        const group = findGroupByLeadingId(apt.id);
+        if (group) {
+          // Multi-Unit: ile studiów potrzeba dla gości (domyślnie 1 gdy brak
+          // liczby gości), i czy tyle jest WOLNYCH w grupie dla tych dat.
+          const qNeeded = guests ? unitsForGuests(guests, apt.maxGuests) : 1;
+          const { availableCount } = await getGroupAvailability(group, ci, co);
+          if (availableCount < qNeeded) return null;
+          const stay = await getStayInfo(
+            apt.id,
+            apt.basePrice,
+            apt.cleaningFee,
+            ci,
+            co,
+          );
+          if (!stay) return null;
+          // Cena za potrzebną liczbę studiów (ceny dni są nawet gdy leader zajęty).
+          const multiStay: StayInfo = {
+            available: true,
+            nights: stay.nights,
+            accommodation: stay.accommodation * qNeeded,
+            cleaning: stay.cleaning * qNeeded,
+            total: stay.total * qNeeded,
+          };
+          return { apt, stay: multiStay };
+        }
+        // Zwykły apartament — bez zmian.
+        const stay = await getStayInfo(
+          apt.id,
+          apt.basePrice,
+          apt.cleaningFee,
+          ci,
+          co,
+        );
+        if (stay && stay.available) return { apt, stay };
+        return null;
+      }),
     );
     const filteredWithStay: typeof filtered = [];
     const map = new Map<string, StayInfo>();
-    filtered.forEach((apt, i) => {
-      const s = stays[i];
-      if (s && s.available) {
-        filteredWithStay.push(apt);
-        map.set(apt.id, s);
+    for (const r of results) {
+      if (r) {
+        filteredWithStay.push(r.apt);
+        map.set(r.apt.id, r.stay);
       }
-    });
+    }
     filtered = filteredWithStay;
     priceByListingId = map;
   }

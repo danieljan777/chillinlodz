@@ -32,6 +32,12 @@ import {
   markBookingRefunded,
   updateBookingHostifyId,
 } from "../../../../lib/bookings";
+import {
+  findGroupByLeadingId,
+  distributeGuests,
+  studioLabel,
+} from "../../../../lib/multi-unit";
+import { getGroupAvailability } from "../../../../lib/hostify";
 
 /**
  * Identyfikator strony — musi być identyczny z `SITE_ID` w
@@ -1054,7 +1060,10 @@ function sendBookingConfirmationEmailSafe(
   sendBookingConfirmationEmail({
     to: meta.customerEmail,
     firstName,
-    listingName: meta.apartmentName,
+    listingName:
+      (meta.quantity ?? 1) > 1
+        ? `${meta.apartmentName} — ${meta.quantity} ${studioLabel(meta.quantity ?? 1)}`
+        : meta.apartmentName,
     checkin: meta.checkin as string,
     checkout: meta.checkout as string,
     guests: meta.guests,
@@ -1136,7 +1145,10 @@ function sendBookingAdminEmailSafe(
     customerName: meta.customerName,
     customerEmail: meta.customerEmail || "",
     customerPhone: meta.customerPhone || "",
-    listingName: meta.apartmentName,
+    listingName:
+      (meta.quantity ?? 1) > 1
+        ? `${meta.apartmentName} — ${meta.quantity} ${studioLabel(meta.quantity ?? 1)}`
+        : meta.apartmentName,
     checkin: checkinStr,
     checkout: checkoutStr,
     guests: meta.guests,
@@ -1178,11 +1190,44 @@ function sendBookingAdminEmailSafe(
     });
 }
 
+/** POST jednej rezerwacji do Hostify. Zwraca id rezerwacji; rzuca przy błędzie. */
+async function postHostifyReservation(
+  apiUrl: string,
+  apiKey: string,
+  body: Record<string, unknown>,
+): Promise<string | number | null> {
+  const res = await fetch(`${apiUrl}/reservations`, {
+    method: "POST",
+    headers: {
+      "x-api-key": apiKey,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const result = await res.json();
+  if (!res.ok || !result?.success) {
+    throw new Error(
+      `Hostify ${res.status}: ${result?.error || JSON.stringify(result).slice(0, 300)}`,
+    );
+  }
+  return result?.reservation?.id ?? null;
+}
+
 /**
- * Czyta typowane metadata z PaymentIntent i POST-uje rezerwację do Hostify.
+ * Czyta typowane metadata z PaymentIntent i POST-uje rezerwację(-e) do Hostify.
  *
- * Zwraca `reservationId` zwrócony przez Hostify (do referencji w mailu admina),
- * lub `null` gdy Hostify nie zwróciło ID mimo `success: true` (defensive).
+ * Single-listing → jedna rezerwacja na meta.apartmentId.
+ * Multi-Unit (grupa + quantity>1) → N rezerwacji na N WOLNYCH jednostek grupy:
+ *   - re-check dostępności w webhooku (alokacja leader-first z availableUnitIds),
+ *   - podział gości po studiach + podział kwoty na N części (grosze),
+ *   - wspólny `bookingId` w nocie każdej rezerwacji (łączy rodzeństwo w Hostify),
+ *   - częściowa awaria → rzucamy zbiorczy błąd (admin email + ręczna naprawa),
+ *   - oversold (mniej wolnych niż opłacono) → też alert.
+ *
+ * Zwraca id rezerwacji (single) lub przecinkową listę id (multi), albo `null`.
+ * `skip_restrictions:false` daje dodatkową ochronę: gdyby jednostka była jednak
+ * zajęta (stale cache), Hostify odrzuci POST zamiast podwójnie zarezerwować.
  */
 async function createHostifyReservation(
   pi: Stripe.PaymentIntent,
@@ -1192,49 +1237,125 @@ async function createHostifyReservation(
   const apiUrl = process.env.HOSTIFY_API_URL || "https://api-rms.hostify.com";
   if (!apiKey) throw new Error("HOSTIFY_API_KEY missing");
 
-  const reservationBody = {
-    listing_id: Number(meta.apartmentId),
-    start_date: meta.checkin as string,
-    end_date: meta.checkout as string,
-    guests: meta.guests,
-    name: meta.customerName || "Guest",
-    email: meta.customerEmail,
-    phone: meta.customerPhone || "",
-    note: meta.customerNotes || "",
-    source: "Direct booking — chillinlodz.pl",
-    status: "accepted",
-    total_price: meta.totalGr / 100,
-    payout_price: meta.totalGr / 100,
-    skip_restrictions: false,
-  };
+  const checkin = meta.checkin as string;
+  const checkout = meta.checkout as string;
+  const group = findGroupByLeadingId(String(meta.apartmentId));
+  const quantity = meta.quantity ?? 1;
 
-  console.log(
-    `[stripe-webhook] creating Hostify reservation for PI ${pi.id} (booking ${meta.bookingId}):`,
-    reservationBody,
+  // ── Single-listing, ALBO multi-unit z quantity 1 (1 wolna jednostka) ──
+  if (!group || quantity <= 1) {
+    let listingId = Number(meta.apartmentId);
+    if (group) {
+      // Multi-unit, 1 studio: bierzemy pierwszą WOLNĄ jednostkę (leader mógł
+      // być zajęty), nie ufamy że meta.apartmentId/leader jest wolny.
+      const { availableUnitIds } = await getGroupAvailability(
+        group,
+        checkin,
+        checkout,
+      );
+      if (availableUnitIds.length === 0) {
+        throw new Error(
+          `Multi-unit ${group.id}: brak wolnych jednostek dla ${checkin}→${checkout} (booking ${meta.bookingId})`,
+        );
+      }
+      listingId = Number(availableUnitIds[0]);
+    }
+    const body = {
+      listing_id: listingId,
+      start_date: checkin,
+      end_date: checkout,
+      guests: meta.guests,
+      name: meta.customerName || "Guest",
+      email: meta.customerEmail,
+      phone: meta.customerPhone || "",
+      note: meta.customerNotes || "",
+      source: "Direct booking — chillinlodz.pl",
+      status: "accepted",
+      total_price: meta.totalGr / 100,
+      payout_price: meta.totalGr / 100,
+      skip_restrictions: false,
+    };
+    console.log(
+      `[stripe-webhook] creating Hostify reservation for PI ${pi.id} (booking ${meta.bookingId}) listing=${listingId}`,
+    );
+    const id = await postHostifyReservation(apiUrl, apiKey, body);
+    console.log(
+      `[stripe-webhook] Hostify reservation OK — id=${id} (booking ${meta.bookingId})`,
+    );
+    return id;
+  }
+
+  // ── Multi-Unit: N rezerwacji na N wolnych jednostek ──────────────
+  const { availableUnitIds } = await getGroupAvailability(
+    group,
+    checkin,
+    checkout,
   );
+  const allocate = availableUnitIds.slice(0, quantity); // leader-first
 
-  const res = await fetch(`${apiUrl}/reservations`, {
-    method: "POST",
-    headers: {
-      "x-api-key": apiKey,
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(reservationBody),
-  });
+  // Podział gości po studiach (zbalansowany; każde ≤ ceil(guests/quantity),
+  // co jest ≤ pojemności jednostki, bo quantity = ceil(guests/pojemność)).
+  const guestSplit = distributeGuests(
+    meta.guests,
+    quantity,
+    Math.ceil(meta.guests / quantity),
+  );
+  // Podział kwoty (grosze) na N części; reszta po 1 gr do pierwszych jednostek,
+  // żeby suma per-unit == totalGr.
+  const baseGr = Math.floor(meta.totalGr / quantity);
+  const remainderGr = meta.totalGr - baseGr * quantity;
 
-  const result = await res.json();
+  const createdIds: (string | number)[] = [];
+  for (let i = 0; i < allocate.length; i++) {
+    const unitGr = baseGr + (i < remainderGr ? 1 : 0);
+    const body = {
+      listing_id: Number(allocate[i]),
+      start_date: checkin,
+      end_date: checkout,
+      guests: guestSplit[i] ?? 1,
+      name: meta.customerName || "Guest",
+      email: meta.customerEmail,
+      phone: meta.customerPhone || "",
+      note:
+        `${meta.customerNotes ? meta.customerNotes + " — " : ""}` +
+        `Multi-Unit ${meta.bookingId} (studio ${i + 1}/${quantity})`,
+      source: "Direct booking — chillinlodz.pl",
+      status: "accepted",
+      total_price: unitGr / 100,
+      payout_price: unitGr / 100,
+      skip_restrictions: false,
+    };
+    try {
+      const id = await postHostifyReservation(apiUrl, apiKey, body);
+      if (id != null) createdIds.push(id);
+      console.log(
+        `[stripe-webhook] Multi-Unit ${meta.bookingId} studio ${i + 1}/${quantity} OK — listing=${allocate[i]} id=${id}`,
+      );
+    } catch (e) {
+      // Częściowa awaria — tworzymy ile się da, a potem rzucamy zbiorczy błąd
+      // (catch w handlerze → admin email „HOSTIFY FAIL" + ręczna naprawa reszty).
+      console.error(
+        `[stripe-webhook] Multi-Unit ${meta.bookingId} studio ${i + 1}/${quantity} FAILED listing=${allocate[i]}:`,
+        e,
+      );
+      throw new Error(
+        `Multi-unit częściowo nieudane (booking ${meta.bookingId}): utworzono ${createdIds.length}/${quantity} ` +
+          `(ids: ${createdIds.join(", ") || "brak"}). Błąd na studio ${i + 1} (listing ${allocate[i]}): ` +
+          `${(e as Error).message}. WYMAGANA RĘCZNA NAPRAWA reszty.`,
+      );
+    }
+  }
 
-  if (!res.ok || !result?.success) {
+  // Oversold: mniej wolnych jednostek niż opłacono (rzadki race po payment).
+  if (allocate.length < quantity) {
     throw new Error(
-      `Hostify ${res.status}: ${result?.error || JSON.stringify(result).slice(0, 300)}`,
+      `Multi-unit OVERSOLD (booking ${meta.bookingId}): opłacono ${quantity}, wolne tylko ${allocate.length} ` +
+        `(utworzone ids: ${createdIds.join(", ")}). Obsłuż różnicę (refund/alternatywa).`,
     );
   }
 
-  const reservationId: string | number | null =
-    result?.reservation?.id ?? null;
   console.log(
-    `[stripe-webhook] Hostify reservation OK — id=${reservationId} for PI ${pi.id} (booking ${meta.bookingId})`,
+    `[stripe-webhook] Multi-Unit ${meta.bookingId} — utworzono ${createdIds.length} rezerwacji: ${createdIds.join(", ")}`,
   );
-  return reservationId;
+  return createdIds.join(",");
 }

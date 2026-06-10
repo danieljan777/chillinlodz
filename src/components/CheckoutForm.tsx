@@ -24,6 +24,7 @@ import { calculatePrice as calculateExtrasPrice } from "../lib/early-late-checki
 import type { Listing } from "../lib/hostify";
 import { isValidNipPl } from "../lib/stripe-metadata";
 import { ISO_COUNTRY_CODES } from "../lib/iso-countries";
+import { findGroupByLeadingId } from "../lib/multi-unit";
 
 /**
  * InvoiceData — stan sekcji faktury VAT w CheckoutForm.
@@ -148,6 +149,8 @@ interface CheckoutFormProps {
   checkin: string;
   checkout: string;
   guests: number;
+  /** Multi-Unit: liczba studiów/jednostek (z URL, z BookingWidget). Domyślnie 1. */
+  quantity?: number;
   /** Aktualnie zalogowany user (jeśli jest). Server-side prefill, więc voucher
    *  field pokaże się od razu z kodem usera. Bez SSR-side check'u ten field
    *  nigdy nie pojawi się w HTML zwracanym botom BCom — chronimy parity. */
@@ -209,9 +212,13 @@ export function CheckoutForm({
   checkin,
   checkout,
   guests,
+  quantity = 1,
   currentUser,
   activeVoucher,
 }: CheckoutFormProps) {
+  // Multi-Unit: czy ten apartament jest leaderem grupy? Wtedy cena liczona
+  // ×quantity (liczba studiów), a early/late check-in jest niedostępny (v1).
+  const isMultiUnit = !!findGroupByLeadingId(apartment.id);
   // ── Step (2-step flow, migracja 2026-05-28) ─────────────────────
   // STEP 'details' — formularz: dane gościa, picker, voucher, faktura, terms.
   // STEP 'payment' — Embedded Stripe Checkout iframe (karta + BLIK + wallets).
@@ -349,7 +356,11 @@ export function CheckoutForm({
   }, [checkin, checkout, nights, priceByDate, apartment.basePrice]);
 
   const cleaning = nights > 0 ? apartment.cleaningFee : 0;
-  const subtotal = accommodation + cleaning;
+  // Multi-Unit: cena = quantity × (nocleg per studio + sprzątanie per studio).
+  // Dla single-listing quantity=1, więc wartości identyczne jak dotąd.
+  const accommodationTotal = accommodation * quantity;
+  const cleaningTotal = cleaning * quantity;
+  const subtotal = accommodationTotal + cleaningTotal;
   const voucherDiscount = voucherApplied?.discountAmount ?? 0;
 
   // ── Welcome voucher discount (Wariant C, Sub-faza #11) ─────────
@@ -373,7 +384,7 @@ export function CheckoutForm({
   const willCreateAccountWithVoucher =
     !currentUser && createAccount && !voucherApplied;
   const welcomeVoucherDiscount = willCreateAccountWithVoucher
-    ? Math.round(accommodation * 5) / 100
+    ? Math.round(accommodationTotal * 5) / 100
     : 0;
 
   // Total uwzględnia OBA discounts (w praktyce tylko jeden naraz —
@@ -464,6 +475,9 @@ export function CheckoutForm({
     checkin,
     checkout,
     guests,
+    // Multi-Unit: ile studiów (server pomnoży cenę ×quantity po weryfikacji).
+    ...(quantity > 1 ? { quantity } : {}),
+    // Cena PER JEDNOSTKĘ — server weryfikuje per-unit z Hostify, potem mnoży.
     accommodation_price: accommodation,
     cleaning_fee: cleaning || undefined,
     currency: apartment.currency,
@@ -578,6 +592,11 @@ export function CheckoutForm({
               <div className="text-neutral-900">
                 {guests} {guests === 1 ? "gość" : "gości"}
               </div>
+              {quantity > 1 && (
+                <div className="text-xs text-neutral-500 mt-0.5">
+                  {quantity} studia
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -743,7 +762,7 @@ export function CheckoutForm({
             Renderowane TYLKO gdy są wybrane daty (potrzebne do Hostify check).
             UMIESZCZONA PRZED Regulaminem — osobna ramka, czytelna hierarchia
             (Daniel UX feedback 2026-05-27 wieczór). */}
-        {nights > 0 && (
+        {nights > 0 && !isMultiUnit && (
           <EarlyLateCheckinPicker
             apartmentSlug={apartment.slug}
             checkInDate={checkin}
@@ -1259,7 +1278,10 @@ export function CheckoutForm({
                 <Users size={14} className="text-neutral-400" />
                 Goście
               </span>
-              <span className="text-neutral-900">{guests}</span>
+              <span className="text-neutral-900">
+                {guests}
+                {quantity > 1 ? ` · ${quantity} studia` : ""}
+              </span>
             </div>
           </div>
 
@@ -1285,20 +1307,21 @@ export function CheckoutForm({
                         : nights < 5
                           ? "noce"
                           : "nocy"}
+                      {quantity > 1 ? ` × ${quantity} studia` : ""}
                     </span>
                   </span>
                   <span className="text-neutral-900 tabular-nums">
-                    {accommodation} {apartment.currency}
+                    {accommodationTotal} {apartment.currency}
                   </span>
                 </div>
-                {cleaning > 0 && (
+                {cleaningTotal > 0 && (
                   <div className="flex items-center justify-between">
                     <span className="flex items-center gap-2 text-neutral-700">
                       <Sparkles size={14} className="text-neutral-400" />
-                      Sprzątanie
+                      Sprzątanie{quantity > 1 ? ` × ${quantity}` : ""}
                     </span>
                     <span className="text-neutral-900 tabular-nums">
-                      {cleaning} {apartment.currency}
+                      {cleaningTotal} {apartment.currency}
                     </span>
                   </div>
                 )}

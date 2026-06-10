@@ -13,6 +13,7 @@ interface PageProps {
     checkin?: string;
     checkout?: string;
     guests?: string;
+    quantity?: string;
   }>;
 }
 
@@ -34,6 +35,8 @@ export default async function CheckoutPage({
   const checkin = sp.checkin || "";
   const checkout = sp.checkout || "";
   const guests = Math.max(1, Number(sp.guests) || 2);
+  // Multi-Unit: ile studiów/jednostek (z BookingWidget). Domyślnie 1.
+  const quantity = Math.max(1, Number(sp.quantity) || 1);
 
   // Voucher pre-fill: jeśli gość jest zalogowany, pobieramy jego aktywny
   // voucher i przekazujemy do CheckoutForm. Niezalogowani goście NIE
@@ -86,6 +89,7 @@ export default async function CheckoutPage({
           checkin={checkin}
           checkout={checkout}
           guests={guests}
+          quantity={quantity}
           currentUser={
             currentUser
               ? {

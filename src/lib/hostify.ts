@@ -1,4 +1,9 @@
 import { unstable_cache } from "next/cache";
+import {
+  hiddenUnitIds,
+  groupBookableIds,
+  type MultiUnitGroup,
+} from "./multi-unit";
 
 /**
  * Hostify API Integration Layer
@@ -1262,8 +1267,15 @@ export async function getListings(): Promise<Listing[]> {
       //              przerzuca jedną z nich na ten virtual listing żeby nie psuć
       //              kalendarza prawdziwego apartamentu — NIE pokazujemy publicznie)
     ]);
+    // Multi-Unit (grupa „Diasfera"): gdy MULTI_UNIT_ENABLED=true, ukrywamy
+    // nie-leaderowe jednostki — na liście / mapie / featured / sitemap zostaje
+    // TYLKO leader grupy. Gdy flaga wyłączona, hiddenMultiUnitIds jest pusty
+    // i lista wygląda dokładnie jak dotąd (zero zmian w zachowaniu).
+    const hiddenMultiUnitIds = hiddenUnitIds();
     const filteredAll = all.filter(
-      (raw) => !EXCLUDED_HOSTIFY_IDS.has(String(raw.id))
+      (raw) =>
+        !EXCLUDED_HOSTIFY_IDS.has(String(raw.id)) &&
+        !hiddenMultiUnitIds.has(String(raw.id))
     );
 
     // Step 1.5 — fetch BCom ratings ONCE (one paginated call set, ~3 pages).
@@ -1565,6 +1577,39 @@ export async function isAvailable(
     );
     return false;
   }
+}
+
+/**
+ * Multi-Unit — policz wolne jednostki grupy w danym zakresie dat.
+ *
+ * api-rms nie ma natywnego available_units (zweryfikowane 2026-06-10), więc
+ * liczymy sami: dla każdej jednostki grupy (leader + unitIds) sprawdzamy
+ * `isAvailable` równolegle i zliczamy wolne. Kolejność `availableUnitIds` =
+ * leader-first (z `groupBookableIds`) → deterministyczna alokacja (bierzemy
+ * pierwsze N wolnych). `totalUnits` = rozmiar grupy (do „X z N").
+ */
+export async function getGroupAvailability(
+  group: MultiUnitGroup,
+  checkIn: string,
+  checkOut: string,
+): Promise<{
+  availableUnitIds: string[];
+  availableCount: number;
+  totalUnits: number;
+}> {
+  const ids = groupBookableIds(group);
+  const results = await Promise.all(
+    ids.map(async (id) => ({
+      id,
+      free: await isAvailable(id, checkIn, checkOut),
+    })),
+  );
+  const availableUnitIds = results.filter((r) => r.free).map((r) => r.id);
+  return {
+    availableUnitIds,
+    availableCount: availableUnitIds.length,
+    totalUnits: ids.length,
+  };
 }
 
 /** Calculate price for a stay (uses /listings/price endpoint). */

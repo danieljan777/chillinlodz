@@ -111,6 +111,13 @@ export interface RawBookingMetadata {
   checkout: Date | string;
   nights: number;                       // integer >= 1
   guests: number;                       // integer >= 1
+  /**
+   * Multi-Unit (chillinlodz): liczba zarezerwowanych jednostek/studiów.
+   * Additive/opcjonalne — undefined lub 1 = pojedyncza rezerwacja (wstecznie
+   * zgodne; pietryna ignoruje). Gdy > 1, accommodationPriceGr/cleaningFeeGr są
+   * już SUMĄ za N jednostek, a webhook tworzy N rezerwacji.
+   */
+  quantity?: number;                    // integer >= 1, default 1
 
   // 4.4 Klient
   customerName: string;
@@ -337,6 +344,9 @@ export function toStripeMetadata(raw: RawBookingMetadata): StripeMetadata {
   validateField('nights', raw.nights >= 1 && Number.isInteger(raw.nights), `nights musi być integer >= 1`, 'INVALID_RANGE');
   validateField('guests', raw.guests >= 1 && Number.isInteger(raw.guests), `guests musi być integer >= 1`, 'INVALID_RANGE');
 
+  const quantity = raw.quantity ?? 1;
+  validateField('quantity', Number.isInteger(quantity) && quantity >= 1, `quantity musi być integer >= 1 (jest: ${quantity})`, 'INVALID_RANGE');
+
   validateField('customerName', raw.customerName.trim().length > 0 && raw.customerName.length <= 200, `imię i nazwisko (1-200 znaków)`, 'INVALID_FORMAT');
   validateField('customerEmail', isValidEmail(raw.customerEmail), `niepoprawny email: ${raw.customerEmail}`, 'INVALID_EMAIL');
 
@@ -454,6 +464,7 @@ export function toStripeMetadata(raw: RawBookingMetadata): StripeMetadata {
   set(out, 'checkout', checkout);
   set(out, 'nights', String(raw.nights));
   set(out, 'guests', String(raw.guests));
+  setOpt(out, 'quantity', quantity > 1 ? String(quantity) : undefined);
 
   set(out, 'customerName', raw.customerName);
   set(out, 'customerEmail', raw.customerEmail.toLowerCase());
@@ -538,6 +549,7 @@ export function fromStripeMetadata(meta: StripeMetadata): RawBookingMetadata {
     checkout: meta.checkout,
     nights: parseInt(meta.nights, 10),
     guests: parseInt(meta.guests, 10),
+    quantity: meta.quantity ? parseInt(meta.quantity, 10) : undefined,
 
     customerName: meta.customerName,
     customerEmail: meta.customerEmail,

@@ -18,7 +18,16 @@ import {
   calculateExtras,
   EarlyLateValidationError,
 } from "../../../../lib/early-late-checkin";
-import { getListingBySlug, isAvailable } from "../../../../lib/hostify";
+import {
+  getListingBySlug,
+  isAvailable,
+  getGroupAvailability,
+} from "../../../../lib/hostify";
+import {
+  findGroupByLeadingId,
+  unitsForGuests,
+  studioLabel,
+} from "../../../../lib/multi-unit";
 
 /**
  * Walidacja format email — identyczna jak w /api/auth/register dla spójności.
@@ -307,6 +316,9 @@ interface CheckoutSessionRequestBody {
   checkin: string;
   checkout: string;
   guests: number;
+  /** Multi-Unit: liczba studiów/jednostek (>1 ⇒ N rezerwacji). Domyślnie 1.
+   *  Server i tak wylicza ją autorytatywnie z liczby gości. */
+  quantity?: number;
   accommodation_price: number;
   cleaning_fee?: number;
   currency: string;
@@ -472,7 +484,17 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  if (body.guests > apartment.maxGuests) {
+  // ── Multi-Unit: detekcja grupy + liczba jednostek z liczby gości ──
+  // quantity wyliczamy AUTORYTATYWNIE z liczby gości (nie ufamy wartości
+  // z klienta) = ile studiów, by zmieścić gości przy ≤ pojemność/studio.
+  const muGroup = findGroupByLeadingId(String(apartment.id));
+  const isMultiUnit = !!muGroup;
+  const unitCapacity = apartment.maxGuests;
+  const quantity = isMultiUnit ? unitsForGuests(body.guests, unitCapacity) : 1;
+
+  // Limit gości: single-listing = pojemność apartamentu. Multi-unit = liczba
+  // wolnych jednostek × pojemność (egzekwowane w FAZIE 2 przez quantity ≤ wolne).
+  if (!isMultiUnit && body.guests > apartment.maxGuests) {
     return NextResponse.json(
       {
         error: `Ten apartament przyjmuje maksymalnie ${apartment.maxGuests} gości.`,
@@ -564,30 +586,53 @@ export async function POST(req: NextRequest) {
   // Defense in depth — frontend mógł być stale, ktoś inny mógł zarezerwować
   // te same daty w międzyczasie. Bez tego ryzyko double-booking.
   try {
-    const isAvail = await isAvailable(
-      String(apartment.id),
-      body.checkin,
-      body.checkout,
-    );
-    if (!isAvail) {
-      console.warn(
-        `[create-checkout-session] NOT_AVAILABLE (race condition lub stale frontend): ` +
-          `slug=${body.apartment_slug}, dates=${body.checkin}→${body.checkout}`,
+    if (isMultiUnit) {
+      // Multi-Unit: policz wolne jednostki grupy; quantity musi się zmieścić.
+      const { availableCount } = await getGroupAvailability(
+        muGroup!,
+        body.checkin,
+        body.checkout,
       );
-      return NextResponse.json(
-        {
-          error:
-            "Apartament niedostępny w tym terminie — ktoś inny zarezerwował przed chwilą. Odśwież i wybierz inny termin.",
-          code: "NOT_AVAILABLE",
-        },
-        { status: 409 },
+      if (quantity > availableCount) {
+        console.warn(
+          `[create-checkout-session] NOT_ENOUGH_UNITS: grupa=${muGroup!.id} ` +
+            `potrzeba=${quantity} wolne=${availableCount} dates=${body.checkin}→${body.checkout}`,
+        );
+        return NextResponse.json(
+          {
+            error:
+              availableCount === 0
+                ? "Wszystkie studia są zajęte w tym terminie. Wybierz inny termin."
+                : `W tym terminie wolne są tylko ${availableCount} ${studioLabel(availableCount)} — zmniejsz liczbę gości.`,
+            code: "NOT_ENOUGH_UNITS",
+            availableCount,
+          },
+          { status: 409 },
+        );
+      }
+    } else {
+      const isAvail = await isAvailable(
+        String(apartment.id),
+        body.checkin,
+        body.checkout,
       );
+      if (!isAvail) {
+        console.warn(
+          `[create-checkout-session] NOT_AVAILABLE (race condition lub stale frontend): ` +
+            `slug=${body.apartment_slug}, dates=${body.checkin}→${body.checkout}`,
+        );
+        return NextResponse.json(
+          {
+            error:
+              "Apartament niedostępny w tym terminie — ktoś inny zarezerwował przed chwilą. Odśwież i wybierz inny termin.",
+            code: "NOT_AVAILABLE",
+          },
+          { status: 409 },
+        );
+      }
     }
   } catch (e) {
-    console.error(
-      "[create-checkout-session] isAvailable check failed:",
-      e,
-    );
+    console.error("[create-checkout-session] availability check failed:", e);
     return NextResponse.json(
       {
         error:
@@ -596,6 +641,15 @@ export async function POST(req: NextRequest) {
       },
       { status: 503 },
     );
+  }
+
+  // ── Multi-Unit: pomnóż cenę ×quantity PO weryfikacji per-unit ──────
+  // FAZA 1 porównała cenę PER JEDNOSTKĘ z Hostify; teraz cena całkowita =
+  // ×N studiów. accommodationGr/cleaningFeeGr stają się SUMĄ za N jednostek,
+  // więc voucher, total i metadata operują na wartościach ×N spójnie.
+  if (isMultiUnit && quantity > 1) {
+    accommodationGr *= quantity;
+    cleaningFeeGr *= quantity;
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -723,7 +777,7 @@ export async function POST(req: NextRequest) {
     const result = validateVoucher(
       body.voucher_code,
       user.id,
-      body.accommodation_price,
+      body.accommodation_price * quantity,
     );
     if (!result.valid) {
       return NextResponse.json(
@@ -742,8 +796,9 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Early/Late check-in ─────────────────────────────────────────────
-  const earlyHours = body.earlyCheckinHours ?? 0;
-  const lateHours = body.lateCheckoutHours ?? 0;
+  // Multi-Unit (v1): early/late check-in niedostępny dla grup — wymuszamy 0.
+  const earlyHours = isMultiUnit ? 0 : (body.earlyCheckinHours ?? 0);
+  const lateHours = isMultiUnit ? 0 : (body.lateCheckoutHours ?? 0);
 
   let extrasGr = 0;
   let earlyCheckinGr = 0;
@@ -906,6 +961,7 @@ export async function POST(req: NextRequest) {
     checkout: body.checkout,
     nights,
     guests: body.guests,
+    quantity,
     customerName: `${body.guest.firstName} ${body.guest.lastName}`.trim(),
     customerEmail: body.guest.email,
     customerPhone: body.guest.phone?.trim()
@@ -984,7 +1040,7 @@ export async function POST(req: NextRequest) {
           voucherCode && voucherPercent
             ? `${apartmentName} — ${nights} ${nightsLabel} (voucher -${voucherPercent}%)`
             : `${apartmentName} — ${nights} ${nightsLabel}`,
-        description: `${body.checkin} → ${body.checkout} · ${body.guests} ${guestsLabel}`,
+        description: `${body.checkin} → ${body.checkout} · ${body.guests} ${guestsLabel}${quantity > 1 ? ` · ${quantity} studiów` : ""}`,
       },
       unit_amount: accommodationAfterDiscount,
     },

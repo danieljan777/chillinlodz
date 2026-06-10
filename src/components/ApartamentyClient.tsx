@@ -12,6 +12,7 @@ import { ApartmentsView } from "../components/ApartmentsView";
 import { FeaturedScroller } from "../components/FeaturedScroller";
 import { isFeaturedListing, CREW_MIN_GUESTS } from "../lib/listing-badges";
 import type { Listing, StayInfo } from "../lib/hostify";
+import { effectiveMaxGuests } from "../lib/multi-unit";
 import Link from "next/link";
 
 interface PriceRange {
@@ -124,7 +125,8 @@ function matches(apt: Listing, active: Set<FilterId>): boolean {
     const okGuests = activeGuests.some((f) => {
       if (f === "1-2-guests") return apt.maxGuests <= 2;
       if (f === "3-4-guests") return apt.maxGuests >= 3 && apt.maxGuests <= 4;
-      if (f === "5-plus-guests") return apt.maxGuests >= 5;
+      if (f === "5-plus-guests")
+        return effectiveMaxGuests(apt.id, apt.maxGuests) >= 5;
       return false;
     });
     if (!okGuests) return false;
@@ -143,7 +145,11 @@ function matches(apt: Listing, active: Set<FilterId>): boolean {
   if (active.has("sauna-jacuzzi") && !hasAmenity(apt, SAUNA_JACUZZI_KEYWORDS)) return false;
   if (active.has("city-view") && !hasAmenity(apt, CITY_VIEW_KEYWORDS)) return false;
   if (active.has("featured") && !isFeaturedListing(apt)) return false;
-  if (active.has("for-crew") && apt.maxGuests < CREW_MIN_GUESTS) return false;
+  if (
+    active.has("for-crew") &&
+    effectiveMaxGuests(apt.id, apt.maxGuests) < CREW_MIN_GUESTS
+  )
+    return false;
   if (active.has("premium") && apt.basePrice < PREMIUM_THRESHOLD) return false;
 
   return true;

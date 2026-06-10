@@ -20,7 +20,11 @@ export interface CreateCheckoutSessionBody {
   checkin: string;
   checkout: string;
   guests: number;
+  /** Multi-Unit: liczba jednostek/studiów (>1 ⇒ N rezerwacji). Domyślnie 1. */
+  quantity?: number;
+  /** Cena PER JEDNOSTKĘ (server mnoży ×quantity po weryfikacji). */
   accommodation_price: number;
+  /** Opłata sprzątania PER JEDNOSTKĘ. */
   cleaning_fee?: number;
   currency: string;
   voucher_code?: string | null;
