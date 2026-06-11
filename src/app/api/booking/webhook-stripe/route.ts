@@ -255,6 +255,48 @@ export async function POST(req: NextRequest) {
             : ""),
       );
 
+      // TEST MODE: zapis do lokalnej tabeli bookings (bez Hostify).
+      // insertBooking jest INSERT OR IGNORE — idempotent przy retry.
+      // Wymagane żeby rezerwacje testowe pojawiały się na /konto/rezerwacje.
+      try {
+        insertBooking({
+          bookingId: meta.bookingId,
+          customerEmail: meta.customerEmail,
+          customerName: meta.customerName,
+          customerPhone: meta.customerPhone,
+          apartmentSlug: meta.apartmentSlug,
+          apartmentName: meta.apartmentName,
+          apartmentId: meta.apartmentId,
+          checkin: typeof meta.checkin === "string" ? meta.checkin : (meta.checkin as Date).toISOString().slice(0, 10),
+          checkout: typeof meta.checkout === "string" ? meta.checkout : (meta.checkout as Date).toISOString().slice(0, 10),
+          nights: meta.nights,
+          guests: meta.guests,
+          totalGr: meta.totalGr,
+          accommodationGr: meta.accommodationPriceGr,
+          cleaningFeeGr: meta.cleaningFeeGr ?? 0,
+          cityTaxGr: meta.cityTaxGr ?? 0,
+          discountGr: meta.discountGr ?? 0,
+          earlyHours: meta.earlyCheckinHours ?? 0,
+          lateHours: meta.lateCheckoutHours ?? 0,
+          earlyGr: meta.earlyCheckinGr ?? 0,
+          lateGr: meta.lateCheckoutGr ?? 0,
+          actualCheckin: meta.actualCheckinTime ?? null,
+          actualCheckout: meta.actualCheckoutTime ?? null,
+          voucherCode: meta.voucherCode,
+          voucherDiscountPct: meta.voucherDiscountPercent,
+          invoiceRequested: meta.invoiceRequested,
+          stripeSessionId: session.id,
+        });
+        console.log(
+          `[stripe-webhook] TEST: insertBooking OK for ${meta.bookingId}`,
+        );
+      } catch (e) {
+        console.error(
+          `[stripe-webhook] TEST: insertBooking failed for ${meta.bookingId}:`,
+          e,
+        );
+      }
+
       if (meta.voucherCode) {
         try {
           markVoucherUsed(meta.voucherCode, paymentIntentId);
