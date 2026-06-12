@@ -241,6 +241,26 @@ export async function POST(req: NextRequest) {
 
     // TEST MODE GUARD — identycznie jak w pi.succeeded
     if (stripeKey.startsWith("sk_test_")) {
+      // Cross-event dedup w TEST MODE — ten sam mechanizm co LIVE MODE.
+      // Stripe wysyła zarówno checkout.session.completed jak i payment_intent.succeeded.
+      // Bez tego guard'u, event który dotrze jako DRUGI wyśle duplikat emaili
+      // (markEventReceived deduplikuje tylko po event.id, nie po bookingId).
+      if (!claimBookingProcessing(meta.bookingId, event.id, event.type)) {
+        console.log(
+          `[stripe-webhook] TEST session ${session.id} — booking ${meta.bookingId} ` +
+            `już obsłużony przez payment_intent.succeeded — cross-event dedup, skipping`,
+        );
+        markEventProcessed(
+          event.id,
+          "skipped",
+          `booking already claimed (test): ${meta.bookingId}`,
+        );
+        return NextResponse.json({
+          received: true,
+          skipped: "booking_already_claimed_test",
+        });
+      }
+
       console.log(
         `[stripe-webhook] TEST MODE — skipping Hostify reservation for session ${session.id}`,
       );
@@ -621,6 +641,28 @@ export async function POST(req: NextRequest) {
     // i odpowiadamy 200, żeby Stripe nie retry'ował. Po przełączeniu kluczy na
     // sk_live_… ten guard automatycznie się wyłączy.
     if (stripeKey.startsWith("sk_test_")) {
+      // Cross-event dedup w TEST MODE — symetrycznie do checkout.session.completed.
+      // Gdy payment_intent.succeeded dotrze PRZED session.completed, musi zarezerwować
+      // booking atomowo; gdy session.completed dotrze PRZED nami, blokujemy tutaj.
+      // hasProcessedSessionEventForBooking() powyżej łapie odwrotną kolejność (session
+      // zakończone → my skipped), ale jeśli oba nadejdą prawie jednocześnie, ten guard
+      // dopiero finalizuje ochronę przez claimBookingProcessing.
+      if (!claimBookingProcessing(meta.bookingId, event.id, event.type)) {
+        console.log(
+          `[stripe-webhook] TEST PI ${pi.id} — booking ${meta.bookingId} ` +
+            `już obsłużony przez checkout.session.completed — cross-event dedup, skipping`,
+        );
+        markEventProcessed(
+          event.id,
+          "skipped",
+          `booking already claimed (test): ${meta.bookingId}`,
+        );
+        return NextResponse.json({
+          received: true,
+          skipped: "booking_already_claimed_test",
+        });
+      }
+
       console.log(
         `[stripe-webhook] TEST MODE — skipping Hostify reservation for PI ${pi.id}`,
       );
