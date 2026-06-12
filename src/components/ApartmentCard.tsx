@@ -7,7 +7,6 @@ import {
   Maximize,
   Camera,
   Award,
-  ShieldCheck,
 } from "lucide-react";
 import { CardGallery } from "../components/CardGallery";
 import {
@@ -149,16 +148,6 @@ export function ApartmentCard({
               {apartment.area} {apartment.areaUnit === "feet" ? "ft²" : "m²"}
             </span>
           )}
-        </div>
-
-        {/* Cancellation badge — trust signal w stylu Booking.com
-            (feature 2026-05-30, audyt vs Airbnb/BCom).
-            Spójne z polityką w FAQ: 7+ dni przed = 100% zwrotu. Dyskretne,
-            ale widoczne — sekcja zielona w stylu "verified" buduje confidence
-            klienta do direct booking. */}
-        <div className="mt-3 pt-3 border-t border-neutral-100 flex items-center gap-1.5 text-xs text-emerald-700">
-          <ShieldCheck size={13} strokeWidth={2} className="shrink-0" />
-          <span>Bezpłatna anulacja do 7 dni przed przyjazdem</span>
         </div>
       </div>
     </Link>
