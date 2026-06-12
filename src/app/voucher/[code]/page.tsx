@@ -3,15 +3,13 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import {
   Ticket,
-  Calendar,
   CheckCircle,
   XCircle,
   Clock,
-  Printer,
-  Copy,
   ArrowLeft,
 } from "lucide-react";
 import { findVoucherByCode, formatVoucherValue } from "../../../lib/voucher";
+import { VoucherCopyButton, VoucherPrintButton } from "./VoucherActions";
 
 interface PageProps {
   params: Promise<{ code: string }>;
@@ -208,13 +206,7 @@ export default async function VoucherPage({ params, searchParams }: PageProps) {
 
         {/* Akcje (nie drukowane) */}
         <div className="w-full max-w-md mt-4 flex gap-3 print:hidden">
-          <button
-            onClick={() => window.print()}
-            className="flex-1 flex items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 py-2.5 text-sm text-neutral-600 hover:bg-neutral-50 transition"
-          >
-            <Printer size={15} />
-            Drukuj / Zapisz PDF
-          </button>
+          <VoucherPrintButton />
           <Link
             href="/apartamenty"
             className="flex-1 flex items-center justify-center gap-2 rounded-xl bg-brand-dark px-4 py-2.5 text-sm text-white hover:bg-neutral-700 transition"
@@ -292,33 +284,3 @@ function StatusBadge({
   );
 }
 
-// ── Client component (copy to clipboard) ─────────────────────────
-// Inline "use client" w bloku — prosty pattern bez osobnego pliku.
-
-function VoucherCopyButton({ code, isActive }: { code: string; isActive: boolean }) {
-  return (
-    <button
-      suppressHydrationWarning
-      onClick={() => {
-        if (typeof navigator !== "undefined") {
-          navigator.clipboard.writeText(code).catch(() => {});
-        }
-        // Prosty feedback — zmiana tekstu przycisku
-        const btn = document.activeElement as HTMLButtonElement | null;
-        if (btn) {
-          const orig = btn.textContent;
-          btn.textContent = "Skopiowano ✓";
-          setTimeout(() => { btn.textContent = orig; }, 1500);
-        }
-      }}
-      className={`inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full transition ${
-        isActive
-          ? "bg-white/10 text-white/60 hover:bg-white/15 hover:text-white/80"
-          : "bg-neutral-100 text-neutral-500 hover:bg-neutral-200"
-      }`}
-    >
-      <Copy size={11} />
-      Kopiuj kod
-    </button>
-  );
-}
