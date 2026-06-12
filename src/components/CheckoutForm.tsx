@@ -163,7 +163,7 @@ interface CheckoutFormProps {
   /** Aktywny voucher zalogowanego usera (najnowszy nieuzyty) — jeśli istnieje. */
   activeVoucher?: {
     code: string;
-    percentage: number;
+    percentage: number | null;
   } | null;
 }
 
@@ -293,7 +293,7 @@ export function CheckoutForm({
   const [voucherCode, setVoucherCode] = useState(activeVoucher?.code || "");
   const [voucherApplied, setVoucherApplied] = useState<{
     code: string;
-    percentage: number;
+    percentage: number | null;
     discountAmount: number;
   } | null>(null);
   const [voucherLoading, setVoucherLoading] = useState(false);
@@ -435,7 +435,7 @@ export function CheckoutForm({
   // Re-validate voucher gdy subtotal się zmieni (np. ceny dni z Hostify
   // dotarły później). Discount = % od subtotal, więc trzeba przeliczyć.
   useEffect(() => {
-    if (voucherApplied && subtotal > 0) {
+    if (voucherApplied && subtotal > 0 && voucherApplied.percentage !== null) {
       const newDiscount = Math.round(
         (subtotal * voucherApplied.percentage) / 100
       );
@@ -1060,7 +1060,10 @@ export function CheckoutForm({
                 />
                 <div className="flex-1">
                   <p className="text-sm font-semibold text-emerald-900">
-                    Voucher zastosowany: -{voucherApplied.percentage}%
+                    Voucher zastosowany:{" "}
+                    {voucherApplied.percentage !== null
+                      ? `-${voucherApplied.percentage}%`
+                      : `-${voucherApplied.discountAmount} ${apartment.currency}`}
                   </p>
                   <p className="text-xs text-emerald-800 mt-1">
                     Kod{" "}

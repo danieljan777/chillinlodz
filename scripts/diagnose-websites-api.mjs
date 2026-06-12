@@ -19,7 +19,7 @@
  * Użycie:
  *   node scripts/diagnose-websites-api.mjs <LEADING_ID> [UNIT_ID...] \
  *        --checkin 2026-09-15 --checkout 2026-09-18 --guests 5
- *   # opcjonalnie: --key <KEY>  --base https://api.hostify.com/websites/v3.1
+ *   # opcjonalnie: --key <KEY>  --base <inny host/ścieżka>
  *
  * Exit: 0 = OK, 1 = błąd konfiguracji / sieci.
  */
@@ -64,16 +64,13 @@ const KEY =
   process.env.HOSTIFY_WEBSITES_API_KEY ||
   fileEnv.HOSTIFY_WEBSITES_API_KEY ||
   "";
-// Host potwierdzony: go-pmsapi/websites/v3.1 (zwraca czysty błąd API). Zostaje
-// pytanie o AUTORYZACJĘ — Hostify twierdzi „ten sam klucz co API", a przykład
-// pokazywał Bearer; Platform key jako Bearer dał „Invalid access token".
-// Dlatego próbujemy kilku schematów auth na potwierdzonym hoście.
+
+// Base URL: https://api-rms.hostify.com/websitesv3 (z pełnej dokumentacji).
+// Próbujemy kilku schematów auth (Bearer / x-api-key / raw), bo nie wiemy,
+// którego dokładnie oczekuje endpoint.
 const CANDIDATE_BASES = flags.base
   ? [flags.base]
-  : [
-      "https://go-pmsapi.hostify.com/websites/v3.1",
-      "https://go-pmsapi.hostify.com",
-    ];
+  : ["https://api-rms.hostify.com/websitesv3"];
 let BASE = CANDIDATE_BASES[0];
 
 const AUTH_SCHEMES = [
@@ -82,6 +79,7 @@ const AUTH_SCHEMES = [
   { name: "token-raw", make: (k) => ({ Authorization: k }) },
 ];
 let AUTH = AUTH_SCHEMES[0];
+
 const leadingId = positional[0] || null;
 const unitIds = positional.slice(1);
 const checkin = flags.checkin || null;
@@ -150,7 +148,6 @@ function section(t) {
 }
 
 function report(label, r) {
-  const hits = scanKeys(r.json);
   console.log(`\n${label}`);
   console.log(`  → ${r.url}`);
   console.log(`  HTTP ${r.status}${r.ok ? "" : "  ✗"}`);
@@ -158,8 +155,20 @@ function report(label, r) {
     console.log(`  body: ${JSON.stringify(r.json).slice(0, 240)}`);
     return;
   }
-  const topKeys = Object.keys(r.json).sort().join(", ");
-  console.log(`  top-level klucze: ${topKeys.slice(0, 240)}`);
+  if (r.json && r.json._raw) {
+    console.log(`  RAW (nie-JSON): ${String(r.json._raw).slice(0, 260)}`);
+  }
+  // Websites API pakuje payload w `data`.
+  const data =
+    r.json && typeof r.json === "object" ? r.json.data ?? r.json : r.json;
+  const keys = Array.isArray(data)
+    ? `array[${data.length}]` +
+      (data[0] && typeof data[0] === "object"
+        ? ` keys: ${Object.keys(data[0]).sort().join(", ")}`
+        : "")
+    : Object.keys(data || {}).sort().join(", ");
+  console.log(`  data: ${String(keys).slice(0, 260)}`);
+  const hits = scanKeys(r.json);
   if (hits.length) {
     console.log(`  POLA MULTI-UNIT:`);
     for (const h of hits) console.log(`     ${h}`);
@@ -176,16 +185,15 @@ async function main() {
   if (checkin && checkout)
     console.log(`Termin testowy    : ${checkin} → ${checkout} (${guests} gości)`);
 
-  // 0) Discovery — host + schemat autoryzacji (macierz base × auth).
+  // 0) Discovery — host + schemat autoryzacji (na /settings, znanym endpoincie).
   section("0) Discovery — host + schemat autoryzacji");
   let found = false;
-  const probePath = leadingId ? `/listings/${leadingId}` : "/listings";
   for (const cand of CANDIDATE_BASES) {
     for (const scheme of AUTH_SCHEMES) {
-      const r = await wsGet(probePath, undefined, cand, scheme);
+      const r = await wsGet("/settings", undefined, cand, scheme);
       const snip = r.ok ? "" : ` ${JSON.stringify(r.json).slice(0, 70)}`;
       console.log(
-        `  ${r.ok ? "✓" : "·"} [${scheme.name.padEnd(10)}] ${cand}${probePath} → HTTP ${r.status}${snip}`,
+        `  ${r.ok ? "✓" : "·"} [${scheme.name.padEnd(10)}] ${cand}/settings → HTTP ${r.status}${snip}`,
       );
       if (r.ok && !found) {
         BASE = cand;
@@ -197,59 +205,47 @@ async function main() {
   console.log(
     found
       ? `\n✓ Używam: ${BASE}  [auth: ${AUTH.name}]`
-      : `\n⚠ Żaden host+auth nie dał 200. Upewnij się, że klucz jest skopiowany W CAŁOŚCI z Settings (czasem .env.local ma skrócony token bez sufiksu -account_id-user_id).`,
+      : `\n⚠ Żaden host+auth nie dał 200 na /settings — sprawdź klucz.`,
   );
 
-  // 1) Lista listingów (w multi-unit mode powinny być TYLKO leaderzy + available_units).
-  section("1) GET /listings — lista (multi-unit mode → tylko leaderzy?)");
-  report("LISTA", await wsGet("/listings"));
+  // 1) Ustawienia strony — multi_unit_mode.
+  section("1) GET /settings — multi_unit_mode");
+  report("SETTINGS", await wsGet("/settings"));
 
-  // 2) Ustawienia strony — multi_unit_mode (próbujemy kilku ścieżek).
-  section("2) Ustawienia strony — szukamy multi_unit_mode");
-  for (const ep of ["/settings", "/website", "/website/settings", "/config"]) {
-    report(`SETTINGS ${ep}`, await wsGet(ep));
-  }
-
-  // 3) Detal leadera BEZ dat — is_multi_unit / total_units / available_units.
+  // 2) Detal leadera — is_multi_unit / total_units / available_units / custom_fields.
   if (leadingId) {
-    section(`3) GET /listings/${leadingId} — BEZ dat`);
-    report("LEADER (bez dat)", await wsGet(`/listings/${leadingId}`));
+    section(`2) GET /listings_view/${leadingId} — detal leadera`);
+    report(
+      "LISTING",
+      await wsGet(`/listings_view/${leadingId}`, {
+        guests,
+        ...(checkin && checkout
+          ? { start_date: checkin, end_date: checkout }
+          : {}),
+      }),
+    );
   }
 
-  // 4) Detal leadera Z datami — czy available_units reaguje na termin?
+  // 3) Cena + DATE-AWARE available_units (batch po wszystkich jednostkach).
   if (leadingId && checkin && checkout) {
-    section(`4) GET /listings/${leadingId} — Z datami (czy available_units się zmienia?)`);
+    section(`3) GET /listings_price — available_units dla TERMINU (batch)`);
     report(
-      "LEADER (z datami, params na listingu)",
-      await wsGet(`/listings/${leadingId}`, {
+      "PRICE",
+      await wsGet("/listings_price", {
+        listing_id: leadingId,
         start_date: checkin,
         end_date: checkout,
         guests,
       }),
     );
-    // Alternatywne nazwy parametrów dat.
-    report(
-      "LEADER (checkin/checkout)",
-      await wsGet(`/listings/${leadingId}`, {
-        checkin,
-        checkout,
-        guests,
-      }),
-    );
   }
 
-  // 5) Wyszukiwanie z datami — available_units per listing dla terminu.
+  // 4) Wyszukiwanie — tylko leaderzy + available_units dla terminu.
   if (checkin && checkout) {
-    section("5) Wyszukiwanie z datami — available_units dla terminu");
-    for (const ep of ["/search", "/listings/search", "/availability"]) {
-      report(
-        `SEARCH ${ep}`,
-        await wsGet(ep, { start_date: checkin, end_date: checkout, guests }),
-      );
-    }
+    section("4) GET /listings_available — search (leaderzy + available_units)");
     report(
-      "LISTA z datami (/listings?start_date…)",
-      await wsGet("/listings", {
+      "SEARCH",
+      await wsGet("/listings_available", {
         start_date: checkin,
         end_date: checkout,
         guests,
@@ -257,20 +253,24 @@ async function main() {
     );
   }
 
-  // 6) Jednostki — kontrola każdej.
+  // 5) Top listings (tylko leaderzy).
+  section("5) GET /top_listings");
+  report("TOP", await wsGet("/top_listings", { max: 20, guests }));
+
+  // 6) Jednostki — /listings_view/{id}.
   if (unitIds.length) {
-    section(`6) Jednostki (${unitIds.length})`);
+    section(`6) Jednostki (${unitIds.length}) — /listings_view/{id}`);
     for (const uid of unitIds) {
-      report(`UNIT ${uid}`, await wsGet(`/listings/${uid}`));
+      report(`UNIT ${uid}`, await wsGet(`/listings_view/${uid}`, { guests }));
     }
   }
 
   // 7) Rezerwacje — NIE wykonujemy POST.
   section("7) POST /reservations z quantity — test RĘCZNY (skrypt NIC nie tworzy)");
   console.log(
-    `Jeśli sekcje wyżej pokażą natywne available_units + multi_unit_mode, to\n` +
-      `osobno (świadomie) można przetestować POST /reservations z 'quantity' na\n` +
-      `dalekim terminie i anulować. Tego NIE robimy automatycznie.`,
+    `Jeśli wyżej widać available_units + multi_unit_mode=1, natywne booking\n` +
+      `(POST /reservations z quantity → reservations[] + wspólny confirmation_code)\n` +
+      `można przetestować osobno i świadomie. Tego skrypt nie robi.`,
   );
 
   console.log(`\n✓ Diagnoza Websites API zakończona. Wklej mi cały output.`);

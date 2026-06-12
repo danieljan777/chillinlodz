@@ -47,7 +47,7 @@ Potem na żywej stronie:
 ## 5. Znane ograniczenia v1
 - Anulacja N rezerwacji rodzeństwa jest **ręczna** (Faza E — automatyzacja w cockpicie — TODO).
 - Early/late check-in niedostępny dla grup.
-- Dostępność liczona po naszej stronie (skan kalendarzy). Native `available_units` z Websites API **odłożone** (blokada autoryzacji po stronie Hostify — 401 „Invalid access token"; do ustalenia z supportem).
+- Dostępność liczona po naszej stronie (skan kalendarzy). Native `available_units` z Websites API **odłożone** — auth jest OK (`x-api-key` na `api-rms.hostify.com/websitesv3` → 200; `/settings` i `/top_listings` zwracają czysty JSON), ale endpointy dostępności padają po stronie Hostify (Elasticsearch): `/listings_price` + `/listings_available` → `index_not_found_exception: no such index [xweb_availability_pricing-v4-]`, `/listings_view/{id}` → `parsing_exception ... stay_integrations_peta` (null w filtrze), a `multi_unit_mode` w `/settings` = `null`. To setup po stronie Hostify (sprawa supportu), NIE nasz kod. Re-sprawdzone 2026-06-10 sondą `scripts/diagnose-websites-api.mjs` — stan bez zmian.
 - Jeśli jednostka `is_listed=0` i Hostify odrzuci rezerwację → alert „HOSTIFY FAIL" (tworzymy ile się da + woła o ręczną naprawę). Rozwiązanie: opublikować jednostki w Hostify.
 
 ## 6. Rollback

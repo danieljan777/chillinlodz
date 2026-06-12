@@ -92,7 +92,7 @@ export async function POST(req: NextRequest) {
     to: email,
     firstName,
     voucherCode: voucher.code,
-    voucherPercentage: voucher.percentage,
+    voucherPercentage: voucher.percentage ?? 5,
   }).catch((e) => console.error("[register] welcome email failed:", e));
 
   // ── Telegram: powiadomienie o nowym kliencie (best-effort) ────────

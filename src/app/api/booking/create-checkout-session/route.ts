@@ -724,7 +724,7 @@ export async function POST(req: NextRequest) {
     const { userRow, voucher } = insertUserAndVoucher();
     createdUserId = userRow.id;
     welcomeVoucherCode = voucher.code;
-    welcomeVoucherPercent = voucher.percentage;
+    welcomeVoucherPercent = voucher.percentage ?? undefined;
 
     await setSessionCookie(userRow);
 
@@ -732,7 +732,7 @@ export async function POST(req: NextRequest) {
       to: emailLower,
       firstName: body.guest.firstName,
       voucherCode: voucher.code,
-      voucherPercentage: voucher.percentage,
+      voucherPercentage: voucher.percentage ?? 5,
     }).catch((e) =>
       console.error("[create-checkout-session] welcome email failed:", e)
     );
@@ -777,7 +777,8 @@ export async function POST(req: NextRequest) {
     const result = validateVoucher(
       body.voucher_code,
       user.id,
-      body.accommodation_price * quantity,
+      // Kwota w PLN dla walidatora (discountAmount zwracany w PLN)
+      (accommodationGr * quantity) / 100,
     );
     if (!result.valid) {
       return NextResponse.json(
@@ -785,13 +786,15 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
+    // discountAmount jest w PLN → konwertujemy do groszy
     discountGr = Math.round((result.discountAmount ?? 0) * 100);
     voucherCode = result.voucher!.code;
-    voucherPercent = result.percentage!;
+    // Dla fixed — voucherPercent = undefined (nie wysyłamy do metadanych)
+    voucherPercent = result.type === "percentage" ? result.percentage : undefined;
     voucherUserId = user.id;
     console.log(
-      `[create-checkout-session] voucher ${voucherCode} applied for user ${user.id}: ` +
-        `${body.accommodation_price} → ${(accommodationGr + cleaningFeeGr - discountGr) / 100} PLN`,
+      `[create-checkout-session] voucher ${voucherCode} (${result.type}) applied for user ${user.id}: ` +
+        `-${discountGr / 100} PLN, final=${(accommodationGr + cleaningFeeGr - discountGr) / 100} PLN`,
     );
   }
 

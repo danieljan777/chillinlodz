@@ -10,22 +10,23 @@ interface ValidateBody {
 /**
  * POST /api/voucher/validate
  *
- * Przyjmuje kod vouchera + kwotę przed rabatem. Zwraca, czy voucher
- * jest ważny i ile wyniesie zniżka.
+ * Waliduje kod vouchera dla aktualnie zalogowanego użytkownika.
  *
- * UWAGA bezpieczeństwa: walidacja sprawdza, że voucher należy do
- * AKTUALNIE ZALOGOWANEGO użytkownika. To oznacza:
- *   - niezalogowany → 401
- *   - zalogowany ale wpisał cudzy kod → "wrong_user"
+ * Obsługuje oba typy (percentage + fixed) i oba tryby przypisania:
+ *   - voucher.user_id != null → tylko ten user
+ *   - voucher.user_id == null → każdy zalogowany user (admin-created)
  *
- * Dzięki temu nawet jeśli ktoś podsłucha cudzy kod (np. w mailu)
- * nie może go użyć na własne konto.
+ * Odpowiedź sukcesu:
+ *   { valid: true, code, type, percentage?, discountAmount, finalAmount }
+ *
+ * Błąd:
+ *   { valid: false, reason, error }
  */
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json(
-      { valid: false, error: "Musisz być zalogowany żeby skorzystać z vouchera" },
+      { valid: false, error: "Musisz być zalogowany, żeby skorzystać z vouchera" },
       { status: 401 }
     );
   }
@@ -53,16 +54,46 @@ export async function POST(req: NextRequest) {
   const result = validateVoucher(code, user.id, amount);
 
   if (!result.valid) {
-    const message = friendlyReason(result.reason);
-    return NextResponse.json({ valid: false, reason: result.reason, error: message });
+    return NextResponse.json({
+      valid: false,
+      reason: result.reason,
+      error: friendlyReason(result.reason),
+    });
   }
 
   return NextResponse.json({
     valid: true,
     code: result.voucher!.code,
-    percentage: result.percentage,
+    type: result.type,
+    percentage: result.percentage ?? null,
     discountAmount: result.discountAmount,
     finalAmount: result.finalAmount,
+  });
+}
+
+/** GET /api/voucher/validate?code=CHILL-XXX — publiczny podgląd vouchera (bez auth) */
+export async function GET(req: NextRequest) {
+  const code = req.nextUrl.searchParams.get("code")?.trim();
+  if (!code) {
+    return NextResponse.json({ error: "Brak kodu" }, { status: 400 });
+  }
+
+  const { findVoucherByCode, formatVoucherValue } = await import("../../../../lib/voucher");
+  const v = findVoucherByCode(code);
+  if (!v) {
+    return NextResponse.json({ found: false }, { status: 404 });
+  }
+
+  return NextResponse.json({
+    found: true,
+    code: v.code,
+    type: v.type,
+    value: formatVoucherValue(v),
+    status: v.status,
+    expiresAt: v.expires_at,
+    recipientName: v.recipient_name,
+    sequentialNumber: v.sequential_number,
+    createdAt: v.created_at,
   });
 }
 
@@ -74,6 +105,8 @@ function friendlyReason(reason?: string): string {
       return "Ten voucher nie należy do Twojego konta";
     case "already_used":
       return "Ten voucher został już wykorzystany";
+    case "cancelled":
+      return "Ten voucher został anulowany";
     case "expired":
       return "Ten voucher wygasł";
     case "amount_too_low":

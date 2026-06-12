@@ -427,7 +427,7 @@ export async function POST(req: NextRequest) {
 
     if (meta.voucherCode) {
       try {
-        markVoucherUsed(meta.voucherCode, paymentIntentId);
+        markVoucherUsed(meta.voucherCode, paymentIntentId, meta.bookingId);
         console.log(
           `[stripe-webhook] voucher ${meta.voucherCode} marked as used (session ${session.id})`,
         );

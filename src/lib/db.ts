@@ -51,13 +51,21 @@ export interface UserRow {
 
 export interface VoucherRow {
   id: number;
-  user_id: number;
+  sequential_number: number;        // numer sekwencyjny V-2026-NNN
+  user_id: number | null;           // NULL = każdy zalogowany może użyć
   code: string;
-  percentage: number;
-  status: "active" | "used" | "expired";
+  type: "percentage" | "fixed";
+  percentage: number | null;        // NULL dla type='fixed'
+  amount_gr: number | null;         // NULL dla type='percentage', wartość w groszach
+  status: "active" | "used" | "expired" | "cancelled";
+  recipient_name: string | null;    // imię/firma dla vouchera imiennego bez konta
+  note: string | null;              // notatka admina
+  created_by_admin: number;         // 0 = system, 1 = admin cockpit
+  created_by_admin_email: string | null;
   expires_at: string | null;
   used_at: string | null;
-  used_for_pi: string | null;
+  used_for_pi: string | null;       // legacy Stripe PaymentIntent ID
+  used_for_booking_id: string | null; // nasz wewnętrzny booking_id
   created_at: string;
 }
 

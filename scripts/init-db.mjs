@@ -56,32 +56,133 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 `);
 
-// ── Tabela: vouchers ──────────────────────────────────────────────
+// ── Tabela: vouchers (schema v2) ──────────────────────────────────
 //
-// Każdy user dostaje WELCOME voucher na 5% przy rejestracji. Voucher jest
-// jednorazowy (status: active → used) i przypisany na sztywno do user_id.
-// Pole `used_for_pi` przechowuje ID Stripe PaymentIntenta, w którym został
-// wykorzystany — pozwala to później prześledzić w księgowości.
-db.exec(`
-  CREATE TABLE IF NOT EXISTS vouchers (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id         INTEGER NOT NULL,
-    code            TEXT UNIQUE NOT NULL COLLATE NOCASE,
-    percentage      INTEGER NOT NULL CHECK (percentage > 0 AND percentage <= 50),
-    status          TEXT NOT NULL DEFAULT 'active'
-                    CHECK (status IN ('active', 'used', 'expired')),
-    expires_at      TEXT,
-    used_at         TEXT,
-    used_for_pi     TEXT,
-    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  );
-`);
+// v2 (2026-06-12): rozszerzenie o vouchery admina (procentowe + kwotowe),
+// numery sekwencyjne (V-2026-NNN), vouchery imienne bez user_id,
+// status 'cancelled' i audit trail tworzenia.
+//
+// MIGRACJA IDEMPOTENTNA:
+//   - Świeży install  → tabela tworzona od razu w v2
+//   - Stary install v1 (brak kolumny sequential_number) → rename+recreate
+//     z zachowaniem wszystkich istniejących wierszy
+//
+// Kolumny:
+//   user_id               NULL = voucher dla każdego zalogowanego;
+//                         NOT NULL = przypisany do konkretnego usera
+//   type                  'percentage' (% zniżki) | 'fixed' (kwota PLN)
+//   percentage            tylko dla type='percentage' (1–100)
+//   amount_gr             tylko dla type='fixed' (grosze)
+//   sequential_number     auto V-2026-NNN (generowany przez voucher_sequence)
+//   recipient_name        imię/firma dla voucherów imiennych bez konta
+//   note                  notatka admina
+//   created_by_admin      1 gdy admin cockpit, 0 gdy system (welcome)
+//   created_by_admin_email email admina który stworzył
+//   used_for_pi           Stripe PaymentIntent ID (legacy compat)
+//   used_for_booking_id   nasz wewnętrzny booking_id (nowe rezerwacje)
+{
+  const tableExists = db.prepare(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name='vouchers'"
+  ).get();
+
+  if (!tableExists) {
+    // Świeży install — stwórz od razu nowy schemat v2
+    db.exec(`
+      CREATE TABLE vouchers (
+        id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+        sequential_number       INTEGER UNIQUE NOT NULL,
+        user_id                 INTEGER,
+        code                    TEXT UNIQUE NOT NULL COLLATE NOCASE,
+        type                    TEXT NOT NULL DEFAULT 'percentage'
+                                CHECK (type IN ('percentage', 'fixed')),
+        percentage              INTEGER
+                                CHECK (percentage IS NULL OR (percentage > 0 AND percentage <= 100)),
+        amount_gr               INTEGER,
+        status                  TEXT NOT NULL DEFAULT 'active'
+                                CHECK (status IN ('active', 'used', 'expired', 'cancelled')),
+        recipient_name          TEXT,
+        note                    TEXT,
+        created_by_admin        INTEGER NOT NULL DEFAULT 0,
+        created_by_admin_email  TEXT,
+        expires_at              TEXT,
+        used_at                 TEXT,
+        used_for_pi             TEXT,
+        used_for_booking_id     TEXT,
+        created_at              TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+      );
+    `);
+    console.log('[init-db] Created vouchers table (schema v2).');
+  } else {
+    // Tabela istnieje — sprawdź czy potrzebna migracja v1→v2
+    const existingVoucherCols = new Set(
+      db.pragma("table_info(vouchers)").map((c) => c.name)
+    );
+
+    if (!existingVoucherCols.has('sequential_number')) {
+      console.log('[init-db] Migration: upgrading vouchers to schema v2...');
+      db.exec(`
+        ALTER TABLE vouchers RENAME TO vouchers_v1_backup;
+
+        CREATE TABLE vouchers (
+          id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+          sequential_number       INTEGER UNIQUE NOT NULL,
+          user_id                 INTEGER,
+          code                    TEXT UNIQUE NOT NULL COLLATE NOCASE,
+          type                    TEXT NOT NULL DEFAULT 'percentage'
+                                  CHECK (type IN ('percentage', 'fixed')),
+          percentage              INTEGER
+                                  CHECK (percentage IS NULL OR (percentage > 0 AND percentage <= 100)),
+          amount_gr               INTEGER,
+          status                  TEXT NOT NULL DEFAULT 'active'
+                                  CHECK (status IN ('active', 'used', 'expired', 'cancelled')),
+          recipient_name          TEXT,
+          note                    TEXT,
+          created_by_admin        INTEGER NOT NULL DEFAULT 0,
+          created_by_admin_email  TEXT,
+          expires_at              TEXT,
+          used_at                 TEXT,
+          used_for_pi             TEXT,
+          used_for_booking_id     TEXT,
+          created_at              TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+        );
+
+        INSERT INTO vouchers (
+          id, sequential_number, user_id, code,
+          type, percentage, amount_gr,
+          status, expires_at, used_at, used_for_pi, created_at
+        )
+        SELECT
+          id, id, user_id, code,
+          'percentage', percentage, NULL,
+          status, expires_at, used_at, used_for_pi, created_at
+        FROM vouchers_v1_backup;
+
+        DROP TABLE vouchers_v1_backup;
+      `);
+      console.log('[init-db] Migration: vouchers upgraded to v2 OK.');
+    }
+  }
+}
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_vouchers_user_id ON vouchers(user_id);
   CREATE INDEX IF NOT EXISTS idx_vouchers_code ON vouchers(code);
   CREATE INDEX IF NOT EXISTS idx_vouchers_status ON vouchers(status);
+  CREATE INDEX IF NOT EXISTS idx_vouchers_seq ON vouchers(sequential_number);
+`);
+
+// ── Tabela: voucher_sequence ──────────────────────────────────────
+//
+// Atomowy generator numerów sekwencyjnych per rok (V-2026-NNN).
+// Identyczny wzorzec jak booking_sequence. INSERT ON CONFLICT RETURNING
+// w jednym statement = race-free pod wieloma Passenger workerami.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS voucher_sequence (
+    year     INTEGER PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0
+  );
 `);
 
 // ── Tabela: password_resets ───────────────────────────────────────
@@ -456,6 +557,7 @@ const voucherCount = db.prepare("SELECT COUNT(*) AS n FROM vouchers").get().n;
 const resetCount = db.prepare("SELECT COUNT(*) AS n FROM password_resets").get().n;
 const webhookCount = db.prepare("SELECT COUNT(*) AS n FROM webhook_events").get().n;
 const bookingSeq = db.prepare("SELECT year, last_seq FROM booking_sequence ORDER BY year").all();
+const voucherSeq = db.prepare("SELECT year, last_seq FROM voucher_sequence ORDER BY year").all();
 const legacyCount = db.prepare("SELECT COUNT(*) AS n FROM bookings_legacy_meta").get().n;
 const processedBookingsCount = db.prepare("SELECT COUNT(*) AS n FROM processed_bookings").get().n;
 console.log(
@@ -465,6 +567,9 @@ console.log(
 );
 if (bookingSeq.length > 0) {
   bookingSeq.forEach(b => console.log(`[init-db]   booking_sequence ${b.year}: last_seq=${b.last_seq}`));
+}
+if (voucherSeq.length > 0) {
+  voucherSeq.forEach(v => console.log(`[init-db]   voucher_sequence ${v.year}: last_seq=${v.last_seq}`));
 }
 
 db.close();
