@@ -107,7 +107,7 @@ export default async function VoucherPage({ params, searchParams }: PageProps) {
                 Chill In Łódź sp. z o.o.
               </p>
               <p className={`text-xs mt-0.5 ${isActive ? "text-white/30" : "text-neutral-300"}`}>
-                ul. Lorentza 2, Łódź
+                ul. Zygmunta Lorentza 4 lok. 19, Łódź
               </p>
             </div>
             <Ticket size={32} className={isActive ? "text-white/20" : "text-neutral-200"} />
