@@ -205,17 +205,21 @@ export default async function RootLayout({
         />
       </head>
       <body className="flex min-h-screen flex-col">
-        <Header user={user} />
-        <CookieBanner />
-        {/* Google Analytics 4 — warunkowe ładowanie po zgodzie analytics.
-            Komponent czyta NEXT_PUBLIC_GA_MEASUREMENT_ID z env. Bez zgody
-            lub bez ID nic nie renderuje (zero impact na performance/RODO). */}
-        <AnalyticsScripts />
+        {/* print:hidden — Header, banery i Footer nie drukują się (np. voucher PDF) */}
+        <div className="print:hidden">
+          <Header user={user} />
+          <CookieBanner />
+          <AnalyticsScripts />
+        </div>
         <main className="flex-1">
-          <TestModeBanner />
+          <div className="print:hidden">
+            <TestModeBanner />
+          </div>
           {children}
         </main>
-        <Footer />
+        <div className="print:hidden">
+          <Footer />
+        </div>
       </body>
     </html>
   );
