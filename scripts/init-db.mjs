@@ -544,6 +544,97 @@ for (const col of bookingExtraCols) {
   }
 }
 
+// ── Tabela: offers ───────────────────────────────────────────────
+//
+// Oferty indywidualne tworzone w panelu cockpit (moduł „Oferty").
+// Administrator składa ofertę z wybranym apartamentem, zakresem dat,
+// ceną promocyjną i danymi klienta; generuje link /oferta/[token],
+// który klient otwiera i płaci przez Stripe Embedded Checkout (BLIK).
+// Po płatności webhook tworzy rezerwację w Hostify (source=direct_admin)
+// i oznacza ofertę jako 'paid'.
+//
+// Współdzielona z cockpitem przez ten sam plik SQLite (CHILLIN_DB_PATH
+// w cockpicie == DB_PATH tutaj). Cockpit ZAPISUJE (lib/chillin-offers.ts),
+// chillinlodz CZYTA (lib/offers.ts) + oznacza paid w webhooku.
+//
+// Wszystkie kwoty w groszach (integer), spójnie ze stripe-metadata.ts.
+// `token` = URL-safe losowy identyfikator w linku oferty.
+// `sequential_number` = OFF-YYYY-NNN (generator offer_sequence).
+// `status`:
+//   'active'    — oferta wysłana, czeka na płatność
+//   'paid'      — opłacona (rezerwacja utworzona w Hostify)
+//   'expired'   — minęła data ważności (expires_at)
+//   'cancelled' — anulowana ręcznie w cockpicie
+// `blocked`     — 1 gdy termin został ręcznie zablokowany w Hostify
+//                 (kalendarz status=unavailable); webhook zdejmuje blokadę
+//                 przed utworzeniem rezerwacji.
+// `booking_id`  — CHILL-YYYY-NNNNN; nadawany przy pierwszym checkout
+//                 (stabilny → Stripe idempotency key działa).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS offers (
+    id                       INTEGER PRIMARY KEY AUTOINCREMENT,
+    token                    TEXT UNIQUE NOT NULL,
+    sequential_number        INTEGER NOT NULL,
+    status                   TEXT NOT NULL DEFAULT 'active'
+                             CHECK (status IN ('active','paid','expired','cancelled')),
+    apartment_id             TEXT NOT NULL,
+    apartment_slug           TEXT NOT NULL,
+    apartment_name           TEXT NOT NULL,
+    checkin                  TEXT NOT NULL,
+    checkout                 TEXT NOT NULL,
+    nights                   INTEGER NOT NULL,
+    guests                   INTEGER NOT NULL,
+    regular_nightly_avg_gr   INTEGER NOT NULL DEFAULT 0,
+    regular_accommodation_gr INTEGER NOT NULL DEFAULT 0,
+    promo_nightly_gr         INTEGER NOT NULL DEFAULT 0,
+    promo_accommodation_gr   INTEGER NOT NULL DEFAULT 0,
+    cleaning_fee_gr          INTEGER NOT NULL DEFAULT 0,
+    extras_json              TEXT,
+    extras_total_gr          INTEGER NOT NULL DEFAULT 0,
+    regular_total_gr         INTEGER NOT NULL DEFAULT 0,
+    promo_total_gr           INTEGER NOT NULL,
+    currency                 TEXT NOT NULL DEFAULT 'PLN',
+    customer_first_name      TEXT NOT NULL DEFAULT '',
+    customer_last_name       TEXT NOT NULL DEFAULT '',
+    customer_email           TEXT NOT NULL DEFAULT '',
+    customer_phone           TEXT,
+    company_name             TEXT,
+    nip                      TEXT,
+    address_line1            TEXT,
+    address_line2            TEXT,
+    postal_code              TEXT,
+    city                     TEXT,
+    country                  TEXT DEFAULT 'PL',
+    invoice_requested        INTEGER NOT NULL DEFAULT 0,
+    note                     TEXT,
+    blocked                  INTEGER NOT NULL DEFAULT 0,
+    expires_at               TEXT,
+    booking_id               TEXT,
+    stripe_session_id        TEXT,
+    created_by_admin_email   TEXT,
+    created_at               TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at               TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_offers_token ON offers(token);
+  CREATE INDEX IF NOT EXISTS idx_offers_status ON offers(status);
+  CREATE INDEX IF NOT EXISTS idx_offers_created ON offers(created_at);
+  CREATE INDEX IF NOT EXISTS idx_offers_booking ON offers(booking_id);
+`);
+
+// ── Tabela: offer_sequence ────────────────────────────────────────
+// Atomowy generator numerów ofert per rok (OFF-2026-NNN). Identyczny
+// wzorzec jak voucher_sequence / booking_sequence (INSERT ON CONFLICT
+// RETURNING — race-free pod wieloma workerami).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS offer_sequence (
+    year     INTEGER PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0
+  );
+`);
+
 console.log("[init-db] Schema verified. Tables:");
 const tables = db
   .prepare(

@@ -37,7 +37,8 @@ import {
   distributeGuests,
   studioLabel,
 } from "../../../../lib/multi-unit";
-import { getGroupAvailability } from "../../../../lib/hostify";
+import { getGroupAvailability, setListingCalendarStatus } from "../../../../lib/hostify";
+import { getOfferByToken, markOfferPaid } from "../../../../lib/offers";
 
 /**
  * Identyfikator strony — musi być identyczny z `SITE_ID` w
@@ -196,6 +197,9 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // Oferta indywidualna — token (poza kanonicznym schematem metadata).
+    const offerToken = (session.metadata?.offerToken as string) || null;
+
     // Extract payment_intent ID — może być string lub expanded object.
     // Embedded Checkout zawsze tworzy PI, więc to NIE powinno być null po payment_status=paid.
     const paymentIntentId =
@@ -325,6 +329,8 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      maybeMarkOfferPaid(offerToken, meta.bookingId, session.id);
+
       sendBookingConfirmationEmailSafe(pseudoPi, meta, true);
       sendBookingAdminEmailSafe(pseudoPi, meta, {
         isTestMode: true,
@@ -411,6 +417,9 @@ export async function POST(req: NextRequest) {
       // Nie przerywamy — brak wpisu w bookings to nie powód do zwrócenia 500 do Stripe
     }
 
+    // Oferta z ręczną blokadą terminu — zdejmij blokadę PRZED rezerwacją.
+    await maybeUnblockOfferDates(offerToken, meta);
+
     let hostifyReservationId: string | number | null = null;
     try {
       hostifyReservationId = await createHostifyReservation(pseudoPi, meta);
@@ -458,6 +467,8 @@ export async function POST(req: NextRequest) {
         );
       }
     }
+
+    maybeMarkOfferPaid(offerToken, meta.bookingId, session.id);
 
     sendBookingConfirmationEmailSafe(pseudoPi, meta, false);
     sendBookingAdminEmailSafe(pseudoPi, meta, {
@@ -566,6 +577,9 @@ export async function POST(req: NextRequest) {
         site: meta.site,
       });
     }
+
+    // Oferta indywidualna — token (poza kanonicznym schematem metadata).
+    const offerToken = (pi.metadata?.offerToken as string) || null;
 
     // ── Cross-event dedup (migracja 2026-05-28 Embedded Checkout) ─────
     // Stripe wysyła checkout.session.completed I payment_intent.succeeded dla
@@ -730,6 +744,8 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      maybeMarkOfferPaid(offerToken, meta.bookingId, pi.id);
+
       sendBookingConfirmationEmailSafe(pi, meta, true);
       sendBookingAdminEmailSafe(pi, meta, {
         isTestMode: true,
@@ -814,6 +830,9 @@ export async function POST(req: NextRequest) {
       console.error(`[stripe-webhook] insertBooking failed (PI path) for ${meta.bookingId}:`, e);
     }
 
+    // Oferta z ręczną blokadą terminu — zdejmij blokadę PRZED rezerwacją.
+    await maybeUnblockOfferDates(offerToken, meta);
+
     let hostifyReservationId: string | number | null = null;
     try {
       hostifyReservationId = await createHostifyReservation(pi, meta);
@@ -865,6 +884,8 @@ export async function POST(req: NextRequest) {
         );
       }
     }
+
+    maybeMarkOfferPaid(offerToken, meta.bookingId, pi.id);
 
     sendBookingConfirmationEmailSafe(pi, meta, false);
     sendBookingAdminEmailSafe(pi, meta, {
@@ -1314,6 +1335,56 @@ function sendBookingAdminEmailSafe(
     .catch((e) => {
       console.error(`[stripe-webhook] admin booking email exception:`, e);
     });
+}
+
+/**
+ * Oferty indywidualne — gdy płatność dotyczy oferty (metadata.offerToken),
+ * a termin był ręcznie zablokowany w Hostify (offers.blocked=1), zdejmujemy
+ * blokadę PRZED utworzeniem rezerwacji. createHostifyReservation używa
+ * skip_restrictions:false, więc zablokowany termin zostałby odrzucony.
+ * Best-effort — błąd logujemy, nie przerywamy (gdyby blokady nie było).
+ */
+async function maybeUnblockOfferDates(
+  offerToken: string | null,
+  meta: RawBookingMetadata,
+): Promise<void> {
+  if (!offerToken) return;
+  try {
+    const offer = getOfferByToken(offerToken);
+    if (offer && offer.blocked === 1) {
+      const ci = typeof meta.checkin === "string" ? meta.checkin : String(meta.checkin);
+      const co = typeof meta.checkout === "string" ? meta.checkout : String(meta.checkout);
+      const ok = await setListingCalendarStatus(
+        String(meta.apartmentId),
+        ci,
+        co,
+        "available",
+        `Odblokowanie pod rezerwację oferty ${offerToken}`,
+      );
+      console.log(
+        `[stripe-webhook] offer ${offerToken} unblock calendar ${ci}→${co} → ${ok ? "OK" : "FAILED"}`,
+      );
+    }
+  } catch (e) {
+    console.error(`[stripe-webhook] maybeUnblockOfferDates failed for ${offerToken}:`, e);
+  }
+}
+
+/** Oznacza ofertę jako opłaconą (idempotentne). No-op gdy brak offerToken. */
+function maybeMarkOfferPaid(
+  offerToken: string | null,
+  bookingId: string,
+  sessionId?: string,
+): void {
+  if (!offerToken) return;
+  try {
+    markOfferPaid(offerToken, bookingId, sessionId ?? null);
+    console.log(
+      `[stripe-webhook] offer ${offerToken} marked paid (booking ${bookingId})`,
+    );
+  } catch (e) {
+    console.error(`[stripe-webhook] markOfferPaid failed for ${offerToken}:`, e);
+  }
 }
 
 /** POST jednej rezerwacji do Hostify. Zwraca id rezerwacji; rzuca przy błędzie. */

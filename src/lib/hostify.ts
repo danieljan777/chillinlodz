@@ -1445,6 +1445,76 @@ export async function getCalendar(
 }
 
 /**
+ * Ustawia status kalendarza Hostify dla zakresu dat (PUT /calendar).
+ *
+ * Używane przez moduł „Oferty indywidualne":
+ *   - blokada terminu rezerwowanego ofertą  → status "unavailable"
+ *   - zdjęcie blokady przed utworzeniem rezerwacji w webhooku → "available"
+ *
+ * Zakres [startDate, endDate) — noce od check-in (włącznie) do check-out
+ * (wyłącznie), spójnie z getCalendar/isAvailable. Hostify /calendar przyjmuje
+ * start_date/end_date jako zakres dni; ustawiamy end-1, bo dzień wyjazdu nie
+ * jest nocą do zablokowania.
+ *
+ * Zwraca true gdy Hostify potwierdził (success), false w przeciwnym razie.
+ * NIE rzuca — blokada jest „best effort"; caller decyduje co zrobić z wynikiem.
+ */
+export async function setListingCalendarStatus(
+  listingId: string,
+  checkIn: string,
+  checkOut: string,
+  status: "available" | "unavailable",
+  note?: string
+): Promise<boolean> {
+  if (!HOSTIFY_API_KEY) {
+    console.error("[hostify] setListingCalendarStatus: HOSTIFY_API_KEY empty");
+    return false;
+  }
+  // end_date = dzień przed check-out (ostatnia noc). Gdy pobyt 1-nocny,
+  // start_date == end_date (jeden dzień).
+  const lastNight = (() => {
+    const d = new Date(checkOut + "T00:00:00Z");
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+  })();
+
+  const body: Record<string, unknown> = {
+    listing_id: Number(listingId),
+    start_date: checkIn,
+    end_date: lastNight,
+    status,
+  };
+  if (note) body.note = note;
+
+  try {
+    const res = await fetch(`${HOSTIFY_API_URL}/calendar`, {
+      method: "PUT",
+      headers: {
+        "x-api-key": HOSTIFY_API_KEY,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.success === false) {
+      console.error(
+        `[hostify] setListingCalendarStatus FAILED ${res.status}: listing=${listingId} ` +
+          `${checkIn}→${lastNight} status=${status} resp=${JSON.stringify(data).slice(0, 200)}`
+      );
+      return false;
+    }
+    console.log(
+      `[hostify] calendar status set: listing=${listingId} ${checkIn}→${lastNight} → ${status}`
+    );
+    return true;
+  } catch (e) {
+    console.error("[hostify] setListingCalendarStatus exception:", e);
+    return false;
+  }
+}
+
+/**
  * StayInfo — wynik `getStayInfo`. Łączy informacje o dostępności
  * i pełnej cenie pobytu w jednym obiekcie.
  */
