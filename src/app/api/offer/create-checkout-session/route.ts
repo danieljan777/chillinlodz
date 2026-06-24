@@ -85,6 +85,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
+  try {
   const token = body.token?.trim();
   if (!token) {
     return NextResponse.json(
@@ -405,5 +406,14 @@ export async function POST(req: NextRequest) {
     const msg = (e as Error).message;
     console.error("[offer-checkout] Stripe create session failed:", msg);
     return NextResponse.json({ error: `Stripe error: ${msg}` }, { status: 502 });
+  }
+  } catch (fatal) {
+    // Bezpiecznik — gwarantuje odpowiedź JSON nawet przy nieoczekiwanym błędzie
+    // (inaczej klient dostaje stronę 500 HTML i Stripe pokazuje ogólny błąd).
+    console.error("[offer-checkout] FATAL:", fatal);
+    return NextResponse.json(
+      { error: `Wewnętrzny błąd serwera: ${(fatal as Error).message}` },
+      { status: 500 },
+    );
   }
 }

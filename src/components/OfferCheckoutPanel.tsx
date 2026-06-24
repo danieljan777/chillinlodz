@@ -380,14 +380,31 @@ function OfferPaymentStep({
 
   const fetchClientSecret = useCallback(async (): Promise<string> => {
     setFetchError(null);
-    const res = await fetch("/api/offer/create-checkout-session", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(requestBody),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.clientSecret) {
-      const msg = data.error || `HTTP ${res.status} — nie udało się utworzyć płatności`;
+    let res: Response;
+    try {
+      res = await fetch("/api/offer/create-checkout-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestBody),
+      });
+    } catch (e) {
+      const msg = `Błąd połączenia: ${(e as Error).message}`;
+      setFetchError(msg);
+      throw new Error(msg);
+    }
+    // Czytamy jako tekst i dopiero próbujemy sparsować — gdy serwer zwróci
+    // nie-JSON (np. stronę błędu 500), pokażemy treść zamiast ogólnego błędu Stripe.
+    const text = await res.text();
+    let data: { clientSecret?: string; error?: string } | null = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    if (!res.ok || !data?.clientSecret) {
+      const msg =
+        data?.error ||
+        `Błąd ${res.status}: ${(text || "pusta odpowiedź serwera").slice(0, 300)}`;
       setFetchError(msg);
       throw new Error(msg);
     }
