@@ -611,11 +611,31 @@ db.exec(`
     expires_at               TEXT,
     booking_id               TEXT,
     stripe_session_id        TEXT,
+    paid_at                  TEXT,
+    paid_by_name             TEXT,
+    paid_by_email            TEXT,
     created_by_admin_email   TEXT,
     created_at               TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at               TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
+
+// ── Migracja: kolumny paid_at / paid_by_* dla istniejącej tabeli offers ──
+// (SQLite nie ma ADD COLUMN IF NOT EXISTS — sprawdzamy przez pragma).
+{
+  const offerCols = new Set(db.pragma("table_info(offers)").map((c) => c.name));
+  const offerExtra = [
+    { name: "paid_at", ddl: "paid_at TEXT" },
+    { name: "paid_by_name", ddl: "paid_by_name TEXT" },
+    { name: "paid_by_email", ddl: "paid_by_email TEXT" },
+  ];
+  for (const col of offerExtra) {
+    if (!offerCols.has(col.name)) {
+      db.exec(`ALTER TABLE offers ADD COLUMN ${col.ddl}`);
+      console.log(`[init-db] Migration: added column offers.${col.name}`);
+    }
+  }
+}
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_offers_token ON offers(token);

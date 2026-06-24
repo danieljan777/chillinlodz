@@ -59,6 +59,9 @@ const OFFERS_DDL = `
     expires_at               TEXT,
     booking_id               TEXT,
     stripe_session_id        TEXT,
+    paid_at                  TEXT,
+    paid_by_name             TEXT,
+    paid_by_email            TEXT,
     created_by_admin_email   TEXT,
     created_at               TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at               TEXT NOT NULL DEFAULT (datetime('now'))
@@ -76,7 +79,19 @@ const OFFERS_DDL = `
 let _ensured = false;
 export function ensureOffersSchema(): void {
   if (_ensured) return;
-  getDb().exec(OFFERS_DDL);
+  const db = getDb();
+  db.exec(OFFERS_DDL);
+  // Migracja kolumn dla istniejącej tabeli (ADD COLUMN IF NOT EXISTS brak w SQLite).
+  const cols = new Set(
+    (db.pragma("table_info(offers)") as { name: string }[]).map((c) => c.name),
+  );
+  for (const [name, ddl] of [
+    ["paid_at", "paid_at TEXT"],
+    ["paid_by_name", "paid_by_name TEXT"],
+    ["paid_by_email", "paid_by_email TEXT"],
+  ] as const) {
+    if (!cols.has(name)) db.exec(`ALTER TABLE offers ADD COLUMN ${ddl}`);
+  }
   _ensured = true;
 }
 
@@ -126,6 +141,9 @@ export interface OfferRow {
   expires_at: string | null;
   booking_id: string | null;
   stripe_session_id: string | null;
+  paid_at: string | null;
+  paid_by_name: string | null;
+  paid_by_email: string | null;
   created_by_admin_email: string | null;
   created_at: string;
   updated_at: string;
@@ -245,7 +263,9 @@ export function setOfferSessionId(token: string, sessionId: string): void {
 export function markOfferPaid(
   token: string,
   bookingId?: string | null,
-  sessionId?: string | null
+  sessionId?: string | null,
+  paidByName?: string | null,
+  paidByEmail?: string | null
 ): void {
   ensureOffersSchema();
   getDb()
@@ -254,8 +274,17 @@ export function markOfferPaid(
          SET status = 'paid',
              booking_id = COALESCE(booking_id, ?),
              stripe_session_id = COALESCE(?, stripe_session_id),
+             paid_at = COALESCE(paid_at, datetime('now')),
+             paid_by_name = COALESCE(paid_by_name, ?),
+             paid_by_email = COALESCE(paid_by_email, ?),
              updated_at = datetime('now')
        WHERE token = ? AND status != 'paid'`
     )
-    .run(bookingId ?? null, sessionId ?? null, token);
+    .run(
+      bookingId ?? null,
+      sessionId ?? null,
+      paidByName ?? null,
+      paidByEmail ?? null,
+      token
+    );
 }

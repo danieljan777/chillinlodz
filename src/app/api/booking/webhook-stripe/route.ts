@@ -329,7 +329,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      maybeMarkOfferPaid(offerToken, meta.bookingId, session.id);
+      maybeMarkOfferPaid(offerToken, meta, session.id);
 
       sendBookingConfirmationEmailSafe(pseudoPi, meta, true);
       sendBookingAdminEmailSafe(pseudoPi, meta, {
@@ -468,7 +468,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    maybeMarkOfferPaid(offerToken, meta.bookingId, session.id);
+    maybeMarkOfferPaid(offerToken, meta, session.id);
 
     sendBookingConfirmationEmailSafe(pseudoPi, meta, false);
     sendBookingAdminEmailSafe(pseudoPi, meta, {
@@ -744,7 +744,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      maybeMarkOfferPaid(offerToken, meta.bookingId, pi.id);
+      maybeMarkOfferPaid(offerToken, meta, pi.id);
 
       sendBookingConfirmationEmailSafe(pi, meta, true);
       sendBookingAdminEmailSafe(pi, meta, {
@@ -885,7 +885,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    maybeMarkOfferPaid(offerToken, meta.bookingId, pi.id);
+    maybeMarkOfferPaid(offerToken, meta, pi.id);
 
     sendBookingConfirmationEmailSafe(pi, meta, false);
     sendBookingAdminEmailSafe(pi, meta, {
@@ -1373,14 +1373,20 @@ async function maybeUnblockOfferDates(
 /** Oznacza ofertę jako opłaconą (idempotentne). No-op gdy brak offerToken. */
 function maybeMarkOfferPaid(
   offerToken: string | null,
-  bookingId: string,
+  meta: RawBookingMetadata,
   sessionId?: string,
 ): void {
   if (!offerToken) return;
   try {
-    markOfferPaid(offerToken, bookingId, sessionId ?? null);
+    markOfferPaid(
+      offerToken,
+      meta.bookingId,
+      sessionId ?? null,
+      meta.customerName || null,
+      meta.customerEmail || null,
+    );
     console.log(
-      `[stripe-webhook] offer ${offerToken} marked paid (booking ${bookingId})`,
+      `[stripe-webhook] offer ${offerToken} marked paid (booking ${meta.bookingId})`,
     );
   } catch (e) {
     console.error(`[stripe-webhook] markOfferPaid failed for ${offerToken}:`, e);
