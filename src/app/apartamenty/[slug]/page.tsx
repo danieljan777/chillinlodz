@@ -9,7 +9,6 @@ import {
   MapPin,
   ChevronLeft,
   Check,
-  Share2,
   Heart,
   Maximize,
 } from "lucide-react";
@@ -18,6 +17,7 @@ import { BookingWidget } from "../../../components/BookingWidget";
 import { ApartmentMap } from "../../../components/ApartmentMap";
 import { ApartmentGallery } from "../../../components/ApartmentGallery";
 import { Description } from "../../../components/Description";
+import { ShareButton } from "../../../components/ShareButton";
 import { MobileBookingBar } from "../../../components/MobileBookingBar";
 import { ReviewsSection } from "../../../components/ReviewsSection";
 
@@ -138,12 +138,10 @@ export default async function ApartmentPage({ params }: PageProps) {
                 </address>
               </div>
               <div className="flex gap-3">
-                <button
-                  className="rounded-full border border-neutral-200 p-2.5 text-neutral-500 hover:text-brand-dark hover:border-brand-dark transition-colors"
-                  aria-label="Udostępnij"
-                >
-                  <Share2 size={18} />
-                </button>
+                <ShareButton
+                  title={apartment.name}
+                  text={`Sprawdź ten apartament w Łodzi: ${apartment.name}`}
+                />
                 <button
                   className="rounded-full border border-neutral-200 p-2.5 text-neutral-500 hover:text-red-500 hover:border-red-300 transition-colors"
                   aria-label="Zapisz"
