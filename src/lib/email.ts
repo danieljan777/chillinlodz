@@ -1639,3 +1639,198 @@ export async function sendBookingAdminEmail(
     replyTo: p.replyTo,
   });
 }
+
+// ── Zapytanie o ofertę indywidualną (formularz gościa) ────────────
+
+export interface OfferRequestParams {
+  /** Adres admina (kontakt@chillinlodz.pl) */
+  adminTo: string;
+  apartmentName: string;
+  apartmentSlug: string;
+  checkin: string;
+  checkout: string;
+  nights: number;
+  guests: number;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone?: string;
+  proposedPrice?: string | null;
+  message?: string | null;
+}
+
+/**
+ * Email do admina z pełnymi danymi zapytania gościa.
+ * Reply-To = email gościa — admin klika Odpowiedz, pisze wprost do gościa.
+ */
+export async function sendOfferRequestAdminEmail(
+  p: OfferRequestParams
+): Promise<boolean> {
+  const subject = `[Zapytanie o ofertę] ${p.apartmentName} — ${p.firstName} ${p.lastName}`;
+
+  const row = (label: string, value: string) => `
+    <tr>
+      <td style="padding:4px 12px 4px 0;width:160px;color:#737373;font-size:13px;vertical-align:top">${label}</td>
+      <td style="padding:4px 0;color:#262626;font-size:13px;font-weight:500">${value}</td>
+    </tr>`;
+
+  const nightsLabel = p.nights === 1 ? "noc" : p.nights < 5 ? "noce" : "nocy";
+  const guestsLabel = p.guests === 1 ? "gość" : "gości";
+
+  const proposedRow =
+    p.proposedPrice
+      ? row("Proponowana cena", `${escapeHtml(p.proposedPrice)} PLN / noc`)
+      : "";
+  const phoneRow =
+    p.phone ? row("Telefon", escapeHtml(p.phone)) : "";
+  const messageHtml = p.message
+    ? `<h2 style="font-family:'Cormorant Garamond',Georgia,serif;color:#4a4a4a;font-size:18px;margin:24px 0 8px;font-weight:400">Wiadomość od gościa</h2>
+       <div style="background:#f5f1ec;border-radius:8px;padding:16px 20px;font-size:13px;color:#262626;line-height:1.6;white-space:pre-wrap">${escapeHtml(p.message)}</div>`
+    : "";
+
+  const cockpitNewOfferUrl = `https://cockpit.chillinlodz.pl/chillin/oferty/nowa`;
+
+  const html = `
+    <!doctype html>
+    <html lang="pl">
+    <body style="margin:0;padding:0;background:#fafafa;font-family:Inter,Helvetica,sans-serif;color:#262626">
+      <div style="max-width:600px;margin:0 auto;padding:24px 20px;background:#ffffff">
+        <h1 style="font-family:'Cormorant Garamond',Georgia,serif;color:#4a4a4a;font-size:24px;margin:0 0 4px;font-weight:400">
+          Nowe zapytanie o ofertę
+        </h1>
+        <p style="font-size:13px;color:#737373;margin:0 0 20px">
+          Gość chce poznać ofertę indywidualną. Odpowiedz lub utwórz ofertę w cockpicie.
+        </p>
+
+        <h2 style="font-family:'Cormorant Garamond',Georgia,serif;color:#4a4a4a;font-size:18px;margin:20px 0 8px;font-weight:400">Apartament i termin</h2>
+        <table style="width:100%;border-collapse:collapse">
+          ${row("Apartament", escapeHtml(p.apartmentName))}
+          ${row("Przyjazd", escapeHtml(p.checkin))}
+          ${row("Wyjazd", escapeHtml(p.checkout))}
+          ${row("Liczba nocy", `${p.nights} ${nightsLabel}`)}
+          ${row("Goście", `${p.guests} ${guestsLabel}`)}
+          ${proposedRow}
+        </table>
+
+        <h2 style="font-family:'Cormorant Garamond',Georgia,serif;color:#4a4a4a;font-size:18px;margin:24px 0 8px;font-weight:400">Dane gościa</h2>
+        <table style="width:100%;border-collapse:collapse">
+          ${row("Imię i nazwisko", `${escapeHtml(p.firstName)} ${escapeHtml(p.lastName)}`)}
+          ${row("E-mail", `<a href="mailto:${escapeHtml(p.email)}" style="color:#9e8e7e;text-decoration:none">${escapeHtml(p.email)}</a>`)}
+          ${phoneRow}
+        </table>
+
+        ${messageHtml}
+
+        <div style="text-align:center;margin:28px 0 16px">
+          <a href="mailto:${escapeHtml(p.email)}" style="display:inline-block;background:#9e8e7e;color:#ffffff;text-decoration:none;padding:11px 20px;font-size:13px;font-weight:600;border-radius:4px;margin:0 4px">
+            Odpowiedz na ${escapeHtml(p.email)}
+          </a>
+          <a href="${cockpitNewOfferUrl}" style="display:inline-block;background:#4a4a4a;color:#ffffff;text-decoration:none;padding:11px 20px;font-size:13px;font-weight:600;border-radius:4px;margin:0 4px">
+            Utwórz ofertę w cockpicie
+          </a>
+        </div>
+
+        <hr style="border:none;border-top:1px solid #e5e5e5;margin:24px 0" />
+        <p style="font-size:11px;color:#a3a3a3;line-height:1.6;margin:0">
+          Zapytanie z chillinlodz.pl/apartamenty/${escapeHtml(p.apartmentSlug)}<br>
+          Przesłano przez formularz „Zapytaj o ofertę indywidualną"
+        </p>
+      </div>
+    </body>
+    </html>
+  `;
+
+  const textProposed = p.proposedPrice ? `\nProponowana cena:  ${p.proposedPrice} PLN / noc` : "";
+  const textPhone = p.phone ? `\nTelefon:           ${p.phone}` : "";
+  const textMsg = p.message ? `\n\nWIADOMOŚĆ:\n${p.message}` : "";
+  const text = [
+    `NOWE ZAPYTANIE O OFERTĘ INDYWIDUALNĄ`,
+    ``,
+    `Apartament: ${p.apartmentName}`,
+    `Przyjazd:   ${p.checkin}`,
+    `Wyjazd:     ${p.checkout}`,
+    `Noce:       ${p.nights} ${nightsLabel}`,
+    `Goście:     ${p.guests} ${guestsLabel}`,
+    textProposed,
+    ``,
+    `Gość: ${p.firstName} ${p.lastName}`,
+    `Email: ${p.email}`,
+    textPhone,
+    textMsg,
+    ``,
+    `Cockpit: ${cockpitNewOfferUrl}`,
+  ]
+    .join("\n");
+
+  return sendMail({
+    to: p.adminTo,
+    subject,
+    html,
+    text,
+    replyTo: p.email,
+  });
+}
+
+/**
+ * Potwierdzenie dla gościa po wysłaniu zapytania o ofertę.
+ */
+export async function sendOfferRequestGuestEmail(
+  p: Pick<OfferRequestParams, "email" | "firstName" | "apartmentName" | "checkin" | "checkout" | "guests">
+): Promise<boolean> {
+  const subject = `Twoje zapytanie o ofertę — ${p.apartmentName}`;
+
+  const html = `
+    <!doctype html>
+    <html lang="pl">
+    <body style="margin:0;padding:0;background:#fafafa;font-family:Inter,Helvetica,sans-serif;color:#262626">
+      <div style="max-width:600px;margin:0 auto;padding:24px 20px;background:#ffffff">
+        <h1 style="font-family:'Cormorant Garamond',Georgia,serif;color:#4a4a4a;font-size:26px;margin:0 0 8px;font-weight:400">
+          Chill In Łódź
+        </h1>
+        <p style="font-size:13px;color:#9e8e7e;margin:0 0 24px">Oferty indywidualne</p>
+
+        <p style="line-height:1.7;color:#262626;margin:0 0 16px">
+          Cześć <strong>${escapeHtml(p.firstName)}</strong>,
+        </p>
+        <p style="line-height:1.7;color:#525252;margin:0 0 20px">
+          Dziękujemy za zapytanie o ofertę indywidualną dla apartamentu
+          <strong>${escapeHtml(p.apartmentName)}</strong>
+          (${escapeHtml(p.checkin)} → ${escapeHtml(p.checkout)},
+          ${p.guests} ${p.guests === 1 ? "gość" : "gości"}).
+          Skontaktujemy się z Tobą wkrótce — zazwyczaj odpowiadamy w ciągu
+          kilku godzin.
+        </p>
+
+        <div style="background:#f5f1ec;border-radius:8px;padding:16px 20px;margin:0 0 24px;font-size:13px;color:#525252;line-height:1.6">
+          Masz pytania? Napisz do nas bezpośrednio:<br>
+          <a href="mailto:kontakt@chillinlodz.pl" style="color:#9e8e7e;text-decoration:none;font-weight:600">
+            kontakt@chillinlodz.pl
+          </a>
+        </div>
+
+        <hr style="border:none;border-top:1px solid #e5e5e5;margin:24px 0" />
+        <p style="font-size:11px;color:#a3a3a3;line-height:1.6;margin:0;text-align:center">
+          Chill In Łódź · ul. Lorentza 4, 91-024 Łódź<br>
+          <a href="https://chillinlodz.pl" style="color:#a3a3a3">chillinlodz.pl</a>
+        </p>
+      </div>
+    </body>
+    </html>
+  `;
+
+  const text = [
+    `Cześć ${p.firstName},`,
+    ``,
+    `Dziękujemy za zapytanie o ofertę dla apartamentu ${p.apartmentName}`,
+    `(${p.checkin} → ${p.checkout}, ${p.guests} ${p.guests === 1 ? "gość" : "gości"}).`,
+    ``,
+    `Odpowiemy wkrótce — zazwyczaj w ciągu kilku godzin.`,
+    ``,
+    `Kontakt: kontakt@chillinlodz.pl`,
+    ``,
+    `Chill In Łódź · ul. Lorentza 4, 91-024 Łódź`,
+    `https://chillinlodz.pl`,
+  ].join("\n");
+
+  return sendMail({ to: p.email, subject, html, text });
+}

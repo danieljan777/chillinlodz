@@ -18,6 +18,7 @@ import { ApartmentMap } from "../../../components/ApartmentMap";
 import { ApartmentGallery } from "../../../components/ApartmentGallery";
 import { Description } from "../../../components/Description";
 import { ShareButton } from "../../../components/ShareButton";
+import { OfferRequestModalButton } from "../../../components/OfferRequestModal";
 import { MobileBookingBar } from "../../../components/MobileBookingBar";
 import { ReviewsSection } from "../../../components/ReviewsSection";
 
@@ -150,6 +151,10 @@ export default async function ApartmentPage({ params }: PageProps) {
                 >
                   <Heart size={18} />
                 </a>
+                <OfferRequestModalButton
+                  apartmentName={apartment.name}
+                  apartmentSlug={apartment.slug}
+                />
               </div>
             </div>
 
