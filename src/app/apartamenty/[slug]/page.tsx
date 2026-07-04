@@ -142,12 +142,14 @@ export default async function ApartmentPage({ params }: PageProps) {
                   title={apartment.name}
                   text={`Sprawdź ten apartament w Łodzi: ${apartment.name}`}
                 />
-                <button
+                <a
+                  href={`mailto:kontakt@chillinlodz.pl?subject=${encodeURIComponent(`Zapytanie o apartament: ${apartment.name}`)}&body=${encodeURIComponent(`Dzień dobry,\n\nchciałbym/chciałabym zapytać o dostępność apartamentu „${apartment.name}".\n\nInteresujący mnie termin:\n  Przyjazd: \n  Wyjazd:   \n  Liczba gości: \n\nZ poważaniem`)}`}
                   className="rounded-full border border-neutral-200 p-2.5 text-neutral-500 hover:text-red-500 hover:border-red-300 transition-colors"
-                  aria-label="Zapisz"
+                  aria-label="Zapytaj o termin"
+                  title="Zapytaj o termin"
                 >
                   <Heart size={18} />
-                </button>
+                </a>
               </div>
             </div>
 
