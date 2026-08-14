@@ -2,6 +2,24 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   images: {
+    /**
+     * Czas zycia cache zoptymalizowanych obrazow (/_next/image).
+     *
+     * Domyslna wartosc w Next.js 15 to 60 SEKUND. img.hostify.com to surowy
+     * bucket Amazon S3, ktory NIE wysyla naglowka Cache-Control — Next.js
+     * stosuje wtedy te wartosc zapasowa. Efekt: co minute wszystkie zdjecia
+     * wygasaly (x-nextjs-cache: STALE), a pierwszy odwiedzajacy po przerwie
+     * czekal, az serwer pobierze z S3 i przekoduje do AVIF ~150 plikow po
+     * ~630 KB. Objaw: puste szare karty apartamentow przy pierwszym wejsciu.
+     *
+     * 31 dni jest bezpieczne, bo nazwy plikow w Hostify to skroty MD5
+     * zawartosci — podmiana zdjecia zawsze generuje NOWY URL.
+     *
+     * Next.js 16 podniosl ten domyslny prog z 60 s do 4 godzin dokladnie
+     * z tego powodu. Diagnoza: 2026-08-14.
+     */
+    minimumCacheTTL: 2678400, // 31 dni
+
     remotePatterns: [
       {
         protocol: "https",

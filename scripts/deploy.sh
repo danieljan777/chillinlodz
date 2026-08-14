@@ -263,8 +263,24 @@ fi
 
 echo ""
 echo "🔨 Build (rm -rf .next + npm run build)..."
+
+# Zachowaj cache zoptymalizowanych obrazow przez czas builda.
+# Bez tego kazdy deploy kasuje .next/cache/images i pierwsi odwiedzajacy
+# czekaja, az serwer przekoduje od nowa ~150 zdjec pobranych z S3 Hostify.
+rm -rf /tmp/next-image-cache
+if [ -d .next/cache/images ]; then
+  mv .next/cache/images /tmp/next-image-cache
+  echo "📸 Zachowano cache obrazow: \$(du -sh /tmp/next-image-cache | cut -f1)"
+fi
+
 rm -rf .next/
 npm run build 2>&1 | tail -15
+
+if [ -d /tmp/next-image-cache ]; then
+  mkdir -p .next/cache
+  mv /tmp/next-image-cache .next/cache/images
+  echo "📸 Przywrocono cache obrazow"
+fi
 EOF
 
 ok "Remote build zakończony"
