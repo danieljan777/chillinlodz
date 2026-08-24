@@ -318,12 +318,88 @@ interface HostifyCalendarResponse {
 
 // ─── Generic request helper ───────────────────────────────────────
 
+// ─── Ochrona przed przeciazeniem Hostify API ──────────────────────
+//
+// PROBLEM (zdiagnozowany 2026-08-24):
+// /apartamenty?checkin=...&checkout=... odpalalo `Promise.all` po WSZYSTKICH
+// apartamentach — przy zimnym cache to ~30 rownoleglych GET /calendar, a razem
+// z getListings() (2 zadania na apartament) nawet ~85 polaczen naraz z jednego
+// procesu Node na wspoldzielonym hostingu. Hostify czesc z nich odrzucal,
+// `getCalendar` lapal wyjatek i zwracal [], a `getStayInfo`/`isAvailable`
+// tlumaczyly "brak danych" na "termin zajety" → strona pokazywala
+// "Brak dostepnych apartamentow dla wybranych terminow".
+// Drugie wyszukanie dzialalo, bo udane odpowiedzi lezaly juz w Data Cache
+// Next.js (revalidate: 300) i do Hostify szlo znacznie mniej zapytan.
+//
+// ROZWIAZANIE: twardy limit rownoleglosci + ponowienia z backoffem + timeout.
+// Wszystkie trzy wartosci mozna nadpisac zmiennymi srodowiskowymi bez deployu.
+
+/** Maks. liczba rownoleglych polaczen do api-rms.hostify.com. */
+const HOSTIFY_MAX_CONCURRENCY = Math.max(
+  1,
+  Number(process.env.HOSTIFY_MAX_CONCURRENCY) || 6
+);
+
+/** Twardy timeout pojedynczego zadania w ms. 0 = wylacz AbortSignal. */
+const HOSTIFY_TIMEOUT_MS = (() => {
+  const raw = Number(process.env.HOSTIFY_TIMEOUT_MS ?? 10000);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 10000;
+})();
+
+/** Ile RAZY ponowic zadanie, ktore padlo z powodu 429/5xx/timeoutu/sieci. */
+const HOSTIFY_MAX_RETRIES = (() => {
+  const raw = Number(process.env.HOSTIFY_MAX_RETRIES ?? 3);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 3;
+})();
+
+/** Statusy HTTP, przy ktorych ponowienie ma sens. */
+const HOSTIFY_RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+/** Blad Hostify z informacja, czy warto probowac ponownie. */
+export class HostifyError extends Error {
+  readonly status?: number;
+  readonly retryable: boolean;
+  constructor(message: string, status?: number, retryable = false) {
+    super(message);
+    this.name = "HostifyError";
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+
+let hostifyInFlight = 0;
+const hostifyQueue: Array<() => void> = [];
+
+/** Zajmij slot w puli polaczen (czeka, gdy pula pelna). */
+function acquireHostifySlot(): Promise<void> {
+  if (hostifyInFlight < HOSTIFY_MAX_CONCURRENCY) {
+    hostifyInFlight += 1;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    hostifyQueue.push(() => {
+      hostifyInFlight += 1;
+      resolve();
+    });
+  });
+}
+
+/** Zwolnij slot i obudz pierwszego oczekujacego. */
+function releaseHostifySlot(): void {
+  hostifyInFlight -= 1;
+  const next = hostifyQueue.shift();
+  if (next) next();
+}
+
+const hostifySleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 async function hostifyGet<T>(
   endpoint: string,
   params?: Record<string, string | number>
 ): Promise<T> {
   if (!HOSTIFY_API_KEY) {
-    throw new Error(
+    throw new HostifyError(
       "HOSTIFY_API_KEY is empty. Set it in .env.local before calling the API."
     );
   }
@@ -336,25 +412,61 @@ async function hostifyGet<T>(
       url.searchParams.set(k, String(v))
     );
   }
+  const target = url.toString();
 
-  const res = await fetch(url.toString(), {
-    method: "GET",
-    headers: {
-      "x-api-key": HOSTIFY_API_KEY,
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    },
-    next: { revalidate: 300 }, // ISR: re-fetch at most every 5 min
-  });
+  let lastError: unknown;
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(
-      `Hostify API ${res.status} ${res.statusText} on ${endpoint} — ${body.slice(0, 200)}`
-    );
+  for (let attempt = 0; attempt <= HOSTIFY_MAX_RETRIES; attempt += 1) {
+    if (attempt > 0) {
+      // Backoff wykladniczy z jitterem: 300, 600, 1200 ms (max 2 s) + 0-250 ms.
+      const backoff = Math.min(2000, 300 * 2 ** (attempt - 1));
+      await hostifySleep(backoff + Math.floor(Math.random() * 250));
+    }
+
+    await acquireHostifySlot();
+    try {
+      const res = await fetch(target, {
+        method: "GET",
+        headers: {
+          "x-api-key": HOSTIFY_API_KEY,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        ...(HOSTIFY_TIMEOUT_MS > 0
+          ? { signal: AbortSignal.timeout(HOSTIFY_TIMEOUT_MS) }
+          : {}),
+        next: { revalidate: 300 }, // ISR: re-fetch at most every 5 min
+      });
+
+      if (res.ok) return (await res.json()) as T;
+
+      const body = await res.text().catch(() => "");
+      const httpError = new HostifyError(
+        `Hostify API ${res.status} ${res.statusText} on ${endpoint} — ${body.slice(0, 200)}`,
+        res.status,
+        HOSTIFY_RETRYABLE_STATUS.has(res.status)
+      );
+      if (!httpError.retryable) throw httpError;
+      lastError = httpError;
+      console.warn(
+        `[hostify] ${endpoint} → HTTP ${res.status}; proba ${attempt + 1}/${HOSTIFY_MAX_RETRIES + 1}`
+      );
+    } catch (err) {
+      // 401/403/404 i inne trwale bledy — nie ma sensu ponawiac.
+      if (err instanceof HostifyError && !err.retryable) throw err;
+      lastError = err;
+      const e = err as Error;
+      console.warn(
+        `[hostify] ${endpoint} → ${e.name}: ${e.message}; proba ${attempt + 1}/${HOSTIFY_MAX_RETRIES + 1}`
+      );
+    } finally {
+      releaseHostifySlot();
+    }
   }
 
-  return (await res.json()) as T;
+  throw lastError instanceof Error
+    ? lastError
+    : new HostifyError(`Hostify API failed on ${endpoint}`);
 }
 
 // ─── Helpers ───────────────────────────────────────────────────────
@@ -1416,6 +1528,44 @@ export async function getListingBySlug(
   }
 }
 
+/**
+ * Ile dni kalendarza pobieramy jednym zadaniem.
+ *
+ * WAZNE: Hostify domyslnie zwraca per_page=20. Bez tego parametru pobyt
+ * dluzszy niz 20 nocy mial "urwany" kalendarz — brakujace noce byly liczone
+ * jako niedostepne i apartament znikal z wynikow.
+ */
+const CALENDAR_PAGE_SIZE = 400;
+
+/**
+ * Fetch calendar/availability for a listing — wersja RZUCAJACA wyjatkiem.
+ *
+ * Uzywaj tam, gdzie musisz odroznic "termin zajety" od "nie udalo sie
+ * sprawdzic". `getCalendar` ponizej zachowuje stare zachowanie (blad → []).
+ */
+export async function getCalendarOrThrow(
+  listingId: string,
+  startDate: string,
+  endDate: string
+): Promise<CalendarDay[]> {
+  const data = await hostifyGet<HostifyCalendarResponse>("/calendar", {
+    listing_id: listingId,
+    start_date: startDate,
+    end_date: endDate,
+    per_page: CALENDAR_PAGE_SIZE,
+  });
+  return (data.calendar || []).map((d) => ({
+    date: d.date,
+    status:
+      d.status === "booked"
+        ? "booked"
+        : d.status === "available"
+          ? "available"
+          : "blocked",
+    price: typeof d.price === "number" ? d.price : null,
+  }));
+}
+
 /** Fetch calendar/availability for a listing for a date range. */
 export async function getCalendar(
   listingId: string,
@@ -1423,21 +1573,7 @@ export async function getCalendar(
   endDate: string
 ): Promise<CalendarDay[]> {
   try {
-    const data = await hostifyGet<HostifyCalendarResponse>("/calendar", {
-      listing_id: listingId,
-      start_date: startDate,
-      end_date: endDate,
-    });
-    return (data.calendar || []).map((d) => ({
-      date: d.date,
-      status:
-        d.status === "booked"
-          ? "booked"
-          : d.status === "available"
-            ? "available"
-            : "blocked",
-      price: typeof d.price === "number" ? d.price : null,
-    }));
+    return await getCalendarOrThrow(listingId, startDate, endDate);
   } catch (err) {
     console.error("[hostify] getCalendar failed:", err);
     return [];
@@ -1680,6 +1816,165 @@ export async function getGroupAvailability(
     availableCount: availableUnitIds.length,
     totalUnits: ids.length,
   };
+}
+
+// ─── Warstwa "wiem / nie wiem" nad kalendarzem ────────────────────
+//
+// `isAvailable` i `getStayInfo` sa fail-CLOSED: blad sieci → "zajete".
+// To jest poprawne w sciezce REZERWACJI (lepiej nie sprzedac niz nadsprzedac),
+// ale zabojcze na LISCIE apartamentow — jeden zly moment Hostify chowal
+// wszystkie apartamenty i gosc widzial "brak wolnych terminow".
+//
+// Ponizsze funkcje zwracaja trzeci stan: "unknown". Lista uzywa ich, zeby
+// pokazac apartament BEZ ceny za pobyt zamiast go ukrywac. Sciezka checkoutu
+// dalej korzysta z `isAvailable` / `getGroupAvailability` (fail-closed).
+
+/** Wynik sprawdzenia pobytu: znany (z cenami) albo niemozliwy do ustalenia. */
+export type StayLookup =
+  | { status: "ok"; stay: StayInfo }
+  | { status: "unknown"; error: string };
+
+/** Klucz YYYY-MM-DD w czasie lokalnym (bez pulapki toISOString + strefa). */
+function dateKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Jak `getStayInfo`, ale odroznia "zajete" (status "ok", stay.available=false)
+ * od "nie udalo sie sprawdzic" (status "unknown").
+ *
+ * Ceny za noce sa liczone ZAWSZE, gdy kalendarz wrocil — takze dla terminu
+ * zajetego. Multi-Unit tego potrzebuje: lider grupy bywa zajety, a wolne jest
+ * inne identyczne studio, ktore ma te same stawki.
+ */
+export async function lookupStay(
+  listingId: string,
+  basePrice: number,
+  cleaningFee: number,
+  checkIn: string,
+  checkOut: string
+): Promise<StayLookup> {
+  const start = new Date(checkIn + "T00:00:00");
+  const end = new Date(checkOut + "T00:00:00");
+  if (!(start < end)) {
+    return { status: "unknown", error: "Nieprawidlowy zakres dat" };
+  }
+
+  let days: CalendarDay[];
+  try {
+    days = await getCalendarOrThrow(listingId, checkIn, checkOut);
+  } catch (err) {
+    return { status: "unknown", error: (err as Error).message };
+  }
+  if (days.length === 0) {
+    return { status: "unknown", error: "Hostify zwrocil pusty kalendarz" };
+  }
+
+  const byDate = new Map(days.map((d) => [d.date, d]));
+
+  let nights = 0;
+  let accommodation = 0;
+  let allAvailable = true;
+  let missing = 0;
+
+  const cur = new Date(start);
+  while (cur < end) {
+    const day = byDate.get(dateKey(cur));
+    if (!day) missing += 1;
+    else if (day.status !== "available") allAvailable = false;
+
+    const dayPrice =
+      day && typeof day.price === "number" && day.price > 0
+        ? day.price
+        : basePrice;
+    nights += 1;
+    accommodation += dayPrice;
+    cur.setDate(cur.getDate() + 1);
+  }
+
+  // Luka w danych to NIE jest zajety termin — nie zgadujemy.
+  if (missing > 0) {
+    return {
+      status: "unknown",
+      error: `Kalendarz nie zawiera ${missing} z ${nights} nocy`,
+    };
+  }
+
+  const cleaning = cleaningFee || 0;
+  return {
+    status: "ok",
+    stay: {
+      available: allAvailable,
+      nights,
+      accommodation: Math.round(accommodation),
+      cleaning: Math.round(cleaning),
+      total: Math.round(accommodation + cleaning),
+    },
+  };
+}
+
+/** Wynik sprawdzenia grupy Multi-Unit z rozroznieniem "nie wiem". */
+export type GroupLookup =
+  | {
+      status: "ok";
+      availableUnitIds: string[];
+      availableCount: number;
+      totalUnits: number;
+    }
+  | { status: "unknown"; error: string };
+
+/**
+ * Jak `getGroupAvailability`, ale gdy kalendarz KTOREJKOLWIEK jednostki nie
+ * da sie pobrac, zwraca "unknown" zamiast zanizonego licznika wolnych studiow.
+ */
+export async function lookupGroupAvailability(
+  group: MultiUnitGroup,
+  checkIn: string,
+  checkOut: string
+): Promise<GroupLookup> {
+  const ids = groupBookableIds(group);
+  const start = new Date(checkIn + "T00:00:00");
+  const end = new Date(checkOut + "T00:00:00");
+  if (!(start < end)) {
+    return { status: "unknown", error: "Nieprawidlowy zakres dat" };
+  }
+
+  try {
+    const results = await Promise.all(
+      ids.map(async (id) => {
+        const days = await getCalendarOrThrow(id, checkIn, checkOut);
+        if (days.length === 0) {
+          throw new HostifyError(`Pusty kalendarz jednostki ${id}`);
+        }
+        const byDate = new Map(days.map((d) => [d.date, d.status]));
+        const cur = new Date(start);
+        let free = true;
+        while (cur < end) {
+          const key = dateKey(cur);
+          if (!byDate.has(key)) {
+            throw new HostifyError(
+              `Kalendarz jednostki ${id} nie zawiera dnia ${key}`
+            );
+          }
+          if (byDate.get(key) !== "available") free = false;
+          cur.setDate(cur.getDate() + 1);
+        }
+        return { id, free };
+      })
+    );
+    const availableUnitIds = results.filter((r) => r.free).map((r) => r.id);
+    return {
+      status: "ok",
+      availableUnitIds,
+      availableCount: availableUnitIds.length,
+      totalUnits: ids.length,
+    };
+  } catch (err) {
+    return { status: "unknown", error: (err as Error).message };
+  }
 }
 
 /** Calculate price for a stay (uses /listings/price endpoint). */

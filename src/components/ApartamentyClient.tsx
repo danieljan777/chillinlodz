@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, useCallback } from "react";
-import { Award } from "lucide-react";
+import { Award, AlertTriangle } from "lucide-react";
 import {
   FiltersBar,
   type FilterId,
@@ -27,6 +27,12 @@ interface ApartamentyClientProps {
   searchGuests?: number;
   unfilteredCount?: number;
   hasActiveSearch?: boolean;
+  /**
+   * Ile apartamentow trafilo na liste MIMO ze nie udalo sie potwierdzic
+   * dostepnosci w Hostify (timeout / HTTP 429). Karty tych apartamentow nie
+   * maja ceny za pobyt — pokazujemy zamiast tego czytelny komunikat.
+   */
+  unknownAvailabilityCount?: number;
   priceByListingId?: Record<string, StayInfo>;
   /** Wyróżnione — przekazane z serwera żeby uniknąć ponownego obliczania. */
   featuredApartments: Listing[];
@@ -186,6 +192,7 @@ export function ApartamentyClient({
   searchGuests,
   unfilteredCount,
   hasActiveSearch,
+  unknownAvailabilityCount = 0,
   priceByListingId,
   featuredApartments,
   showFeatured,
@@ -271,6 +278,28 @@ export function ApartamentyClient({
             <FeaturedScroller apartments={featuredApartments} />
           </div>
         </section>
+      )}
+
+      {/* Ostrzeżenie: część apartamentów bez potwierdzonej dostępności.
+          Lepsze niż ciche ukrycie ich z listy — gość widzi, że oferta jest,
+          tylko system rezerwacji chwilowo nie odpowiedział. */}
+      {unknownAvailabilityCount > 0 && (
+        <div className="mx-auto max-w-7xl px-6 pt-6 lg:px-8">
+          <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+            <AlertTriangle
+              size={18}
+              className="mt-0.5 flex-shrink-0 text-amber-600"
+            />
+            <p className="text-sm text-amber-900">
+              Dla{" "}
+              <span className="font-semibold">{unknownAvailabilityCount}</span>{" "}
+              {unknownAvailabilityCount === 1 ? "apartamentu" : "apartamentów"}{" "}
+              nie udało się teraz potwierdzić dostępności — pokazujemy je bez
+              ceny za pobyt. Odśwież stronę za chwilę albo sprawdź termin na
+              stronie wybranego apartamentu.
+            </p>
+          </div>
+        </div>
       )}
 
       {/* Lista apartamentów */}

@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import {
   getListings,
-  getStayInfo,
-  getGroupAvailability,
+  lookupStay,
+  lookupGroupAvailability,
+  type Listing,
   type StayInfo,
 } from "../../lib/hostify";
 import {
@@ -37,6 +38,18 @@ interface SearchParams {
 const isIsoDate = (s: string | undefined): s is string =>
   typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
+/**
+ * Wynik sprawdzenia jednego apartamentu dla wybranych dat.
+ *   - "available" — Hostify potwierdził wolny termin, znamy cenę pobytu
+ *   - "unknown"   — nie udało się sprawdzić (błąd/timeout Hostify).
+ *                   Apartament ZOSTAJE na liście, ale bez ceny za pobyt.
+ *   - null        — Hostify odpowiedział i termin jest zajęty → chowamy
+ */
+type AvailabilityResult =
+  | { kind: "available"; apt: Listing; stay: StayInfo }
+  | { kind: "unknown"; apt: Listing }
+  | null;
+
 export default async function ApartamentyPage({
   searchParams,
 }: {
@@ -69,63 +82,81 @@ export default async function ApartamentyPage({
     : allApartments;
 
   // Step 3 — narrow by availability + compute total stay price.
-  // Jeden fetch /calendar per apartament (cached 5 min) służy obu celom:
-  //   (a) sprawdzeniu czy WSZYSTKIE noce są wolne
-  //   (b) zsumowaniu cen per noc + dodaniu cleaning fee
-  // Mapa `priceByListingId` jest potem propagowana w dół do kart, żeby
-  // pokazać "X PLN za 3 noce" zamiast "od X / noc".
+  //
+  // WAŻNE (fix 2026-08-24): rozróżniamy "termin zajęty" od "nie udało się
+  // sprawdzić". Wcześniej `getStayInfo` zwracał null w obu przypadkach, więc
+  // każdy timeout / HTTP 429 z Hostify chował apartament — a gdy padły
+  // wszystkie zapytania naraz (zimny cache + ~30 równoległych fetchy), gość
+  // dostawał "Brak dostępnych apartamentów dla wybranych terminów". Drugie
+  // wyszukanie działało, bo udane odpowiedzi leżały już w Data Cache Next.js.
+  //
+  // Teraz apartament o NIEZNANEJ dostępności zostaje na liście (bez ceny za
+  // pobyt), a gość dostaje czytelny komunikat zamiast pustej strony.
   let priceByListingId: Map<string, StayInfo> | undefined;
+  let unknownAvailabilityCount = 0;
+
   if (datesValid && checkin && checkout) {
     const ci = checkin;
     const co = checkout;
-    const results = await Promise.all(
-      filtered.map(async (apt) => {
+    const results: AvailabilityResult[] = await Promise.all(
+      filtered.map(async (apt): Promise<AvailabilityResult> => {
         const group = findGroupByLeadingId(apt.id);
+
         if (group) {
           // Multi-Unit: ile studiów potrzeba dla gości (domyślnie 1 gdy brak
           // liczby gości), i czy tyle jest WOLNYCH w grupie dla tych dat.
           const qNeeded = guests ? unitsForGuests(guests, apt.maxGuests) : 1;
-          const { availableCount } = await getGroupAvailability(group, ci, co);
-          if (availableCount < qNeeded) return null;
-          const stay = await getStayInfo(
+          const groupLookup = await lookupGroupAvailability(group, ci, co);
+          if (groupLookup.status === "unknown") {
+            return { kind: "unknown", apt };
+          }
+          if (groupLookup.availableCount < qNeeded) return null;
+
+          const stayLookup = await lookupStay(
             apt.id,
             apt.basePrice,
             apt.cleaningFee,
             ci,
             co,
           );
-          if (!stay) return null;
+          if (stayLookup.status === "unknown") {
+            // Grupa ma wolne studia, ale nie znamy cen → pokaż bez ceny.
+            return { kind: "unknown", apt };
+          }
           // Cena za potrzebną liczbę studiów (ceny dni są nawet gdy leader zajęty).
           const multiStay: StayInfo = {
             available: true,
-            nights: stay.nights,
-            accommodation: stay.accommodation * qNeeded,
-            cleaning: stay.cleaning * qNeeded,
-            total: stay.total * qNeeded,
+            nights: stayLookup.stay.nights,
+            accommodation: stayLookup.stay.accommodation * qNeeded,
+            cleaning: stayLookup.stay.cleaning * qNeeded,
+            total: stayLookup.stay.total * qNeeded,
           };
-          return { apt, stay: multiStay };
+          return { kind: "available", apt, stay: multiStay };
         }
-        // Zwykły apartament — bez zmian.
-        const stay = await getStayInfo(
+
+        // Zwykły apartament.
+        const stayLookup = await lookupStay(
           apt.id,
           apt.basePrice,
           apt.cleaningFee,
           ci,
           co,
         );
-        if (stay && stay.available) return { apt, stay };
-        return null;
+        if (stayLookup.status === "unknown") return { kind: "unknown", apt };
+        if (!stayLookup.stay.available) return null;
+        return { kind: "available", apt, stay: stayLookup.stay };
       }),
     );
-    const filteredWithStay: typeof filtered = [];
+
+    const kept: Listing[] = [];
     const map = new Map<string, StayInfo>();
     for (const r of results) {
-      if (r) {
-        filteredWithStay.push(r.apt);
-        map.set(r.apt.id, r.stay);
-      }
+      if (!r) continue;
+      kept.push(r.apt);
+      if (r.kind === "available") map.set(r.apt.id, r.stay);
+      else unknownAvailabilityCount += 1;
     }
-    filtered = filteredWithStay;
+    filtered = kept;
     priceByListingId = map;
   }
 
@@ -185,6 +216,7 @@ export default async function ApartamentyPage({
             searchGuests={guests}
             unfilteredCount={allApartments.length}
             hasActiveSearch={hasActiveSearch}
+            unknownAvailabilityCount={unknownAvailabilityCount}
             priceByListingId={
               priceByListingId
                 ? Object.fromEntries(priceByListingId)
